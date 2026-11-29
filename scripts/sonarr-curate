@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Keep only the best episodes of episodic shows in Sonarr, by IMDb rating.
+
+Usage (from the Mac):
+  ssh servarr '~/servarr/scripts/sonarr-curate plan [--show "Title" ...] [--out plan.csv]'
+  ssh servarr '~/servarr/scripts/sonarr-curate apply plan.csv'
+  scripts/sonarr-curate --self-test
+
+plan   writes a per-episode CSV (default ~/.cache/sonarr-curate/plan.csv) and
+       prints a per-show/per-season table. Changes nothing.
+apply  re-reads Sonarr, checks the plan still fits, backs up current state,
+       sets series/season/episode monitoring, removes queued downloads of
+       dropped episodes and deletes dropped files. Files are gone for good
+       unless Sonarr's recycle bin path is set.
+
+Rule: keep an episode if it is in its show's top (100-PCT)% or rated >= FLOOR.
+For shows in CLASSIC the percentile is taken over the classic seasons only.
+Every part of a multi-part episode is kept if any part is. A series with no
+kept episode on disk is unmonitored (kept episodes stay flagged for opt-in);
+a season with no kept episode on disk is unmonitored. Unmatched episodes keep
+their files.
+"""
+import collections, csv, difflib, gzip, json, os, re, statistics, sys, time, urllib.request
+
+PCT, FLOOR = 75, 8.0
+# Last classic season: later seasons are judged against the classic-era cutoff.
+CLASSIC = {"The Simpsons": 9, "South Park": 9, "Futurama": 5, "Scrubs": 8, "The Boondocks": 3,
+           "Squidbillies": 12, "Trailer Park Boys": 7, "The Ren & Stimpy Show": 2,
+           "Monty Python's Flying Circus": 3, "Designing Women": 5, "It's Always Sunny in Philadelphia": 12}
+# Episodic (not serial) shows this rule covers. Reality/talk shows are opt-in and stay out,
+# as does Jackass (ratings too bunched for a percentile to mean anything).
+EPISODIC = {"Absolutely Fabulous", "Aqua Teen Hunger Force", "Beavis and Butt-Head", "Broad City", "Community",
+            "Curb Your Enthusiasm", "Daria", "Designing Women", "Detroiters", "Doug", "Father Ted", "Futurama",
+            "Harvey Birdman, Attorney at Law", "Hey Arnold!", "It's Always Sunny in Philadelphia",
+            "Joe Pera Talks with You", "King of the Hill", "Mike Tyson Mysteries", "Mission Hill",
+            "Monty Python's Flying Circus", "Mr. Pickles", "Nathan for You", "Party Down", "Portlandia",
+            "Rocko's Modern Life", "Rugrats", "Scrubs", "Sealab 2021", "Seinfeld", "South Park", "South Side",
+            "Squidbillies", "Strangers with Candy", "Superjail!", "The Adventures of Pete & Pete", "The Boondocks",
+            "The Critic", "The Drew Carey Show", "The Golden Girls", "The Ren & Stimpy Show", "The Simpsons",
+            "The Thick of It", "Tim and Eric Awesome Show, Great Job!", "Trailer Park Boys",
+            "Very Important People (2023)", "X-Men: The Animated Series", "Æon Flux"}
+CACHE = os.path.expanduser("~/.cache/sonarr-curate")
+IMDB = "https://datasets.imdbws.com/"
+
+# ---------- matching ----------
+def norm(x):
+    x = x.lower().replace("&", "and")
+    x = re.sub(r"\bpart (one|1)\b|\(1\)", " 1", x); x = re.sub(r"\bpart (two|2)\b|\(2\)", " 2", x)
+    return re.sub(r"^the |[^a-z0-9 ]", "", re.sub(r"\s+", " ", x)).strip()
+def sim(a, b): return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
+def psim(imdb_t, son_t): return max(sim(x, son_t) for x in [imdb_t] + imdb_t.split("/"))  # IMDb joins 11-min segments as "A/B"
+def generic(t): return bool(re.match(r"^episode #?\d", t.lower()))
+PART = re.compile(r"\s*(\((part\s*)?(\d+|one|two|three|i+)\)|,?\s*:?\s*part\s*(\d+|one|two|three|i+)\b)", re.I)
+def part_base(t):
+    """Base title of a multi-part episode, or None."""
+    return PART.sub("", re.sub(r"\s*\(or .*?\)", "", t)).strip().lower() if PART.search(t) else None
+
+def match(imdb_eps, son_eps):
+    """Map Sonarr episode id -> IMDb episode. Number+similar title, then unique exact title,
+    then unique strong fuzzy title, then a segment of a combined 'A/B' IMDb episode."""
+    m, used = {}, set()
+    num = {(e["s"], e["e"]): e for e in imdb_eps}
+    for x in son_eps:
+        e = num.get((x["seasonNumber"], x["episodeNumber"]))
+        if e and (generic(e["title"]) or psim(e["title"], x["title"]) >= 0.6): m[x["id"]] = e; used.add(e["t"])
+    left = [e for e in imdb_eps if e["t"] not in used]
+    cnt = collections.Counter(norm(e["title"]) for e in left)
+    scnt = collections.Counter(norm(x["title"]) for x in son_eps if x["id"] not in m)
+    for x in son_eps:
+        if x["id"] in m or not x["title"]: continue
+        n = norm(x["title"])
+        c = [e for e in left if e["t"] not in used and norm(e["title"]) == n] if cnt[n] == 1 and scnt[n] == 1 else []
+        if not c:
+            sc = sorted(((sim(e["title"], x["title"]), e) for e in left if e["t"] not in used and not generic(e["title"])), key=lambda p: -p[0])
+            if sc and sc[0][0] >= 0.85 and (len(sc) == 1 or sc[1][0] < 0.85): c = [sc[0][1]]
+        if c: m[x["id"]] = c[0]; used.add(c[0]["t"])
+    for x in son_eps:
+        if x["id"] in m or not x["title"]: continue
+        c = [e for e in imdb_eps if "/" in e["title"] and any(sim(p, x["title"]) >= 0.85 for p in e["title"].split("/"))]
+        if len(c) == 1: m[x["id"]] = c[0]
+    return m
+
+def decide(show, imdb_eps, son_eps):
+    """Plan rows for one show (seasons > 0)."""
+    pool = [e["r"][0] for e in imdb_eps if e["r"] and e["s"] <= CLASSIC.get(show, 999)]
+    cut = statistics.quantiles(pool, n=100, method="inclusive")[PCT - 1] if len(pool) >= 4 else None
+    m = match(imdb_eps, son_eps)
+    rows = []
+    for x in son_eps:
+        e = m.get(x["id"])
+        d = "unmatched" if not e else "unrated" if not e["r"] or cut is None else "keep" if e["r"][0] >= cut or e["r"][0] >= FLOOR else "drop"
+        rows.append(dict(series=show, season=x["seasonNumber"], episode=x["episodeNumber"], title=x["title"],
+                         imdb_title=e["title"] if e else "", imdb_se=f"S{e['s']}E{e['e']}" if e else "",
+                         era="modern" if e and e["s"] > CLASSIC.get(show, 999) else "",
+                         rating=e["r"][0] if e and e["r"] else "", votes=e["r"][1] if e and e["r"] else "",
+                         cutoff=round(cut, 2) if cut else "", decision=d, has_file=x["hasFile"],
+                         file_id=x.get("episodeFileId") or 0, monitored_now=x["monitored"], ep_id=x["id"], sid=x["seriesId"]))
+    parts = collections.defaultdict(list)  # keep every part if any part passes
+    for r in rows:
+        b = part_base(r["title"])
+        if b: parts[(r["season"], b)].append(r)
+    for g in parts.values():
+        if len(g) > 1 and any(r["decision"] == "keep" for r in g):
+            for r in g:
+                if r["decision"] == "drop": r["decision"] = "keep"
+    on = {r["season"] for r in rows if r["decision"] == "keep" and r["has_file"]}
+    for r in rows:
+        r["series_monitor"] = bool(on)
+        r["season_monitor"] = r["season"] in on if on else any(q["decision"] == "keep" and q["season"] == r["season"] for q in rows)
+        if r["decision"] == "drop": r["new_monitored"] = False
+        elif r["decision"] == "keep": r["new_monitored"] = r["season_monitor"]
+        else: r["new_monitored"] = r["monitored_now"] if r["season_monitor"] or not on else False
+    return rows
+
+# ---------- IO ----------
+def sonarr():
+    env = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")).read()
+    cp = re.search(r"^CONFIG_PATH=(.*)$", env, re.M).group(1).strip().strip('"')
+    key = re.search(r"<ApiKey>([^<]+)", open(f"{cp}/sonarr/config.xml").read()).group(1)
+    def api(method, path, body=None):
+        r = urllib.request.Request(f"http://127.0.0.1:8989/api/v3/{path}", method=method,
+                                   data=json.dumps(body).encode() if body is not None else None,
+                                   headers={"X-Api-Key": key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(r, timeout=300) as f: d = f.read(); return json.loads(d) if d else None
+    return api
+
+def tsv(name):
+    os.makedirs(CACHE, exist_ok=True); p = f"{CACHE}/{name}"
+    if not os.path.exists(p) or time.time() - os.path.getmtime(p) > 86400:  # IMDb refreshes daily
+        urllib.request.urlretrieve(IMDB + name, p + ".part"); os.replace(p + ".part", p)
+    with gzip.open(p, "rt") as f: yield from csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
+
+def plan(shows, out):
+    api = sonarr()
+    series = {s["title"]: s for s in api("GET", "series") if s["title"] in shows}
+    missing = shows - set(series)
+    if missing: sys.exit(f"not in Sonarr: {sorted(missing)}")
+    by_imdb = {s["imdbId"]: t for t, s in series.items()}
+    imdb = collections.defaultdict(list)
+    for r in tsv("title.episode.tsv.gz"):
+        if r["parentTconst"] in by_imdb and r["seasonNumber"] not in ("\\N", "0") and r["episodeNumber"] != "\\N":
+            imdb[by_imdb[r["parentTconst"]]].append(dict(t=r["tconst"], s=int(r["seasonNumber"]), e=int(r["episodeNumber"]), title="", r=None))
+    idx = {e["t"]: e for v in imdb.values() for e in v}
+    for r in tsv("title.basics.tsv.gz"):
+        if r["tconst"] in idx: idx[r["tconst"]]["title"] = r["primaryTitle"]
+    for r in tsv("title.ratings.tsv.gz"):
+        if r["tconst"] in idx: idx[r["tconst"]]["r"] = (float(r["averageRating"]), int(r["numVotes"]))
+    rows = []
+    for t in sorted(series, key=str.lower):
+        eps = [e for e in api("GET", f"episode?seriesId={series[t]['id']}") if e["seasonNumber"] > 0]
+        rows += decide(t, imdb[t], eps)
+    byfile = collections.defaultdict(list)
+    for r in rows:
+        if r["file_id"]: byfile[r["file_id"]].append(r["decision"])
+    for r in rows: r["delete_file"] = bool(r["file_id"]) and all(d == "drop" for d in byfile[r["file_id"]])
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+    report(rows); print(f"\nplan: {out}")
+
+def report(rows):
+    col = lambda s: min(int(s), 19)
+    un, tot, dl, have, off = collections.Counter(), collections.Counter(), collections.defaultdict(set), collections.defaultdict(set), {}
+    for r in rows:
+        k = (r["series"], col(r["season"])); tot[k] += 1; un[k] += not r["new_monitored"]; off[r["series"]] = not r["series_monitor"]
+        if r["file_id"]: have[r["series"]].add(r["file_id"])
+        if r["delete_file"]: dl[r["series"]].add(r["file_id"])
+    print("Cells: unmonitored/episodes. ⏸ = series turned off.\n")
+    print("| Show | Files deleted | Unmonitored | " + " | ".join(f"S{i}" for i in range(1, 19)) + " | S19+ |"); print("|" + "---|" * 22)
+    for s in sorted(off, key=str.lower):
+        u = sum(un[(s, i)] for i in range(1, 20)); t = sum(tot[(s, i)] for i in range(1, 20))
+        print(f"| {s}{' ⏸' if off[s] else ''} | {len(dl[s])}/{len(have[s])} | {u}/{t} | "
+              + " | ".join(f"{un[(s, i)]}/{tot[(s, i)]}" if tot[(s, i)] else "" for i in range(1, 20)) + " |")
+    um = [r for r in rows if r["decision"] == "unmatched" and r["has_file"]]
+    print(f"\nfiles to delete: {len({r['file_id'] for r in rows if r['delete_file']})} | unmatched episodes with files (left alone): {len(um)}")
+    for r in um: print(f"  unmatched: {r['series']} S{r['season']}E{r['episode']} {r['title']}")
+
+def apply(path):
+    api = sonarr(); T = lambda v: v in (True, "True")
+    P = list(csv.DictReader(open(path)))
+    sids = sorted({int(p["sid"]) for p in P})
+    live = {e["id"]: e for sid in sids for e in api("GET", f"episode?seriesId={sid}")}
+    gone = [p for p in P if int(p["ep_id"]) not in live]
+    if gone: sys.exit(f"{len(gone)} planned episodes no longer in Sonarr; re-run plan")
+    stamp = time.strftime("%Y%m%d-%H%M%S"); os.makedirs(CACHE, exist_ok=True)
+    json.dump({"series": [api("GET", f"series/{s}") for s in sids], "episodes": list(live.values())}, open(f"{CACHE}/backup-{stamp}.json", "w"))
+    print(f"backup: {CACHE}/backup-{stamp}.json")
+    for sid in sids:
+        rows = [p for p in P if int(p["sid"]) == sid]
+        s = api("GET", f"series/{sid}"); s["monitored"] = T(rows[0]["series_monitor"])
+        want = {int(p["season"]): T(p["season_monitor"]) for p in rows}
+        for se in s["seasons"]:
+            if se["seasonNumber"] in want: se["monitored"] = want[se["seasonNumber"]]
+        api("PUT", f"series/{sid}", s)
+    for val in (True, False):  # explicit per-episode flags also undo any season cascade
+        ids = [int(p["ep_id"]) for p in P if T(p["new_monitored"]) == val]
+        for i in range(0, len(ids), 500): api("PUT", "episode/monitor", {"episodeIds": ids[i:i + 500], "monitored": val})
+    dec = {int(p["ep_id"]): p["decision"] for p in P}
+    onfile = collections.defaultdict(list)  # live file -> decisions of every episode on it (files may have been upgraded since plan)
+    for sid in sids:
+        for e in api("GET", f"episode?seriesId={sid}"):
+            if e.get("episodeFileId"): onfile[e["episodeFileId"]].append(dec.get(e["id"], "outside"))
+    fids = sorted(f for f, ds in onfile.items() if all(d == "drop" for d in ds))
+    q = api("GET", "queue?pageSize=1000")["records"]
+    qids = [r["id"] for r in q if dec.get(r.get("episodeId")) == "drop"]
+    if qids: api("DELETE", "queue/bulk?removeFromClient=true&blocklist=false", {"ids": qids})
+    for i in range(0, len(fids), 100): api("DELETE", "episodefile/bulk", {"episodeFileIds": fids[i:i + 100]})
+    live = {e["id"]: e for sid in sids for e in api("GET", f"episode?seriesId={sid}")}
+    bad = sum(1 for p in P if live[int(p["ep_id"])]["monitored"] != T(p["new_monitored"]))
+    print(f"series {len(sids)} | queued removed {len(qids)} | files deleted {len(fids)} | episode flag mismatches after: {bad}")
+
+def self_test():
+    I = [dict(t="a", s=1, e=1, title="Good News, Bad News", r=(7.3, 1)), dict(t="b", s=1, e=2, title="The Stakeout", r=(7.5, 1)),
+         dict(t="c", s=1, e=3, title="Arnold's Hat/Stoop Kid", r=(8.1, 1)), dict(t="d", s=2, e=1, title="The Boyfriend", r=(8.6, 1)),
+         dict(t="e", s=2, e=2, title="Episode #2.2", r=(6.0, 1))]
+    S = [dict(id=1, seasonNumber=1, episodeNumber=1, title="The Seinfeld Chronicles"), dict(id=2, seasonNumber=1, episodeNumber=2, title="The Stake Out"),
+         dict(id=3, seasonNumber=1, episodeNumber=5, title="Stoop Kid"), dict(id=4, seasonNumber=2, episodeNumber=1, title="The Boyfriend (1)"),
+         dict(id=5, seasonNumber=2, episodeNumber=3, title="The Boyfriend (2)"), dict(id=6, seasonNumber=2, episodeNumber=2, title="Anything")]
+    m = match(I, S)
+    assert 1 not in m and m[2]["t"] == "b" and m[3]["t"] == "c" and m[4]["t"] == "d" and m[6]["t"] == "e", m
+    assert part_base("The Boyfriend (2)") == part_base("The Boyfriend (1)") == "the boyfriend" and part_base("Stoop Kid") is None
+    assert part_base("Unemployment Part 2 (or Theory of the Leisure Ass)") == "unemployment"
+    for x in S: x.update(seriesId=9, hasFile=True, monitored=True, episodeFileId=x["id"])
+    r = {x["ep_id"]: x for x in decide("X", I, S)}
+    assert r[4]["decision"] == "keep" and r[5]["decision"] == "unmatched" and r[1]["decision"] == "unmatched" and r[2]["decision"] == "drop"
+    print("self-test ok")
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["--self-test"]: self_test()
+    elif a[:1] == ["plan"]:
+        out = a[a.index("--out") + 1] if "--out" in a else f"{CACHE}/plan.csv"
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        shows = {a[i + 1] for i, x in enumerate(a) if x == "--show"} or EPISODIC
+        plan(shows, out)
+    elif a[:1] == ["apply"] and len(a) == 2: apply(a[1])
+    else: sys.exit(__doc__)
