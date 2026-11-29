@@ -141,6 +141,7 @@ services:
       - PUID=${PUID}
       - PGID=${PGID}
       - UMASK=${UMASK}
+      - ORIGIN=https://profilarr.tail20e3ce.ts.net # tailscale serve forwards plain HTTP; login CSRF check needs the external origin
     restart: unless-stopped
 
   tunarr:
