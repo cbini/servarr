@@ -30,15 +30,20 @@ CLASSIC = {"The Simpsons": 9, "South Park": 9, "Futurama": 5, "Scrubs": 8, "The 
 # Episodic (not serial) shows this rule covers. Reality/talk shows are opt-in and stay out,
 # as does Jackass (ratings too bunched for a percentile to mean anything).
 EPISODIC = {"Absolutely Fabulous", "Aqua Teen Hunger Force", "Beavis and Butt-Head", "Broad City", "Community",
-            "Curb Your Enthusiasm", "Daria", "Designing Women", "Detroiters", "Doug", "Father Ted", "Futurama",
+            "Curb Your Enthusiasm", "Daria", "Designing Women", "Doug", "Father Ted", "Futurama",
             "Harvey Birdman, Attorney at Law", "Hey Arnold!", "It's Always Sunny in Philadelphia",
-            "Joe Pera Talks with You", "King of the Hill", "Mike Tyson Mysteries", "Mission Hill",
-            "Monty Python's Flying Circus", "Mr. Pickles", "Nathan for You", "Party Down", "Portlandia",
-            "Rocko's Modern Life", "Rugrats", "Scrubs", "Sealab 2021", "Seinfeld", "South Park", "South Side",
+            "Joe Pera Talks with You", "King of the Hill", "Mission Hill",
+            "Monty Python's Flying Circus", "Mr. Pickles", "Nathan for You", "Party Down",
+            "Rocko's Modern Life", "Rugrats", "Scrubs", "Sealab 2021", "Seinfeld", "South Park",
             "Squidbillies", "Strangers with Candy", "Superjail!", "The Adventures of Pete & Pete", "The Boondocks",
             "The Critic", "The Drew Carey Show", "The Golden Girls", "The Ren & Stimpy Show", "The Simpsons",
             "The Thick of It", "Tim and Eric Awesome Show, Great Job!", "Trailer Park Boys",
             "Very Important People (2023)", "X-Men: The Animated Series", "Æon Flux"}
+# The user curates Detroiters, Mike Tyson Mysteries, Portlandia and South Side by hand (left out of
+# EPISODIC); these single episodes are hand-kept despite the rule (2026-11-30).
+KEEP = {("Father Ted", 1, 5), ("It's Always Sunny in Philadelphia", 18, 8), ("Joe Pera Talks with You", 2, 8),
+        ("Nathan for You", 1, 6), ("Nathan for You", 4, 2), ("Nathan for You", 4, 6),
+        ("South Park", 1, 1), ("South Park", 1, 3), ("South Park", 1, 10), ("South Park", 1, 12)}
 CACHE = os.path.expanduser("~/.cache/sonarr-curate")
 IMDB = "https://datasets.imdbws.com/"
 
@@ -89,6 +94,7 @@ def decide(show, imdb_eps, son_eps):
     for x in son_eps:
         e = m.get(x["id"])
         d = "unmatched" if not e else "unrated" if not e["r"] or cut is None else "keep" if e["r"][0] >= cut or e["r"][0] >= FLOOR else "drop"
+        if (show, x["seasonNumber"], x["episodeNumber"]) in KEEP: d = "keep"
         rows.append(dict(series=show, season=x["seasonNumber"], episode=x["episodeNumber"], title=x["title"],
                          imdb_title=e["title"] if e else "", imdb_se=f"S{e['s']}E{e['e']}" if e else "",
                          era="modern" if e and e["s"] > CLASSIC.get(show, 999) else "",
@@ -203,10 +209,17 @@ def apply(path):
     q = api("GET", "queue?pageSize=1000")["records"]
     qids = [r["id"] for r in q if dec.get(r.get("episodeId")) == "drop"]
     if qids: api("DELETE", "queue/bulk?removeFromClient=true&blocklist=false", {"ids": qids})
-    for i in range(0, len(fids), 100): api("DELETE", "episodefile/bulk", {"episodeFileIds": fids[i:i + 100]})
+    # One at a time, then check the disk: the bulk endpoint dropped Sonarr's records for ~880 files
+    # but left them on disk (2026-11-29), and the next disk scan re-attached them.
+    path = {f["id"]: f["path"] for sid in sids for f in api("GET", f"episodefile?seriesId={sid}")}
+    left = []
+    for f in fids:
+        api("DELETE", f"episodefile/{f}")
+        if os.path.exists(path[f]): left.append(path[f])
     live = {e["id"]: e for sid in sids for e in api("GET", f"episode?seriesId={sid}")}
     bad = sum(1 for p in P if live[int(p["ep_id"])]["monitored"] != T(p["new_monitored"]))
-    print(f"series {len(sids)} | queued removed {len(qids)} | files deleted {len(fids)} | episode flag mismatches after: {bad}")
+    print(f"series {len(sids)} | queued removed {len(qids)} | files deleted {len(fids) - len(left)} | episode flag mismatches after: {bad}")
+    if left: sys.exit(f"{len(left)} files still on disk after delete, e.g. {left[:3]}")
 
 def self_test():
     I = [dict(t="a", s=1, e=1, title="Good News, Bad News", r=(7.3, 1)), dict(t="b", s=1, e=2, title="The Stakeout", r=(7.5, 1)),

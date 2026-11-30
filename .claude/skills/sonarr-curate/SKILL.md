@@ -15,6 +15,7 @@ description: Keep only the best episodes of episodic TV shows in Sonarr by IMDb 
 - **Multi-part episodes**: keep every part if any part passes. The script enforces this for titles marked "(1)", "Part 2" and so on.
 - **Missing episodes**: a series with no kept episode on disk is turned off, with its kept episodes still flagged so turning it on later fetches only those. A season with no kept episode on disk is unmonitored. Missing kept episodes in seasons the user partly has get downloaded.
 - **Out of scope**: serial shows; reality and talk shows, which the user treats as opt-in (Cheaters, Iyanla, The Governor's Wife, Diners Drive-ins and Dives, This is Poly); and Jackass, whose ratings are bunched too tightly for a percentile to mean anything. Specials (season 0) are never touched.
+- **Hand-curated by the user** (left out of `EPISODIC`): Detroiters, Mike Tyson Mysteries, Portlandia, South Side. Single episodes the user keeps despite the rule go in `KEEP`. Never overwrite the user's own monitoring changes; ask first.
 
 ## Steps
 
@@ -35,5 +36,6 @@ description: Keep only the best episodes of episodic TV shows in Sonarr by IMDb 
 
 - Sonarr splits 11-minute segment shows (Hey Arnold!, Rugrats, Rocko, Doug, Ren & Stimpy) into separate episodes, while IMDb rates "A/B" as one. The matcher splits IMDb titles on "/", so both segments get that episode's rating.
 - Matching by number alone is wrong for shows whose IMDb and TVDB orders differ. The matcher requires a similar title, or an IMDb placeholder title ("Episode #1.3").
-- All Sonarr profiles are 4K, so monitoring a whole unowned show is expensive. Mention the disk space (`df -h /data` on servarr) whenever a plan downloads a lot.
+- Sonarr's bulk delete (`DELETE episodefile/bulk`) dropped its records for ~880 files but left them on disk (2026-11-29); the next disk scan re-attached them. The script now deletes one file at a time and exits if any file is still on disk.
+- Monitoring a whole unowned show is still expensive, even at 1080p Efficient. Mention the disk space (`df -h /data` on servarr) whenever a plan downloads a lot.
 - `scripts/sonarr-curate --self-test` checks the matcher and the part grouping. Run it after editing either.
