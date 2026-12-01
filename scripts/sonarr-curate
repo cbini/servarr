@@ -59,6 +59,9 @@ PART = re.compile(r"\s*(\((part\s*)?(\d+|one|two|three|i+)\)|,?\s*:?\s*part\s*(\
 def part_base(t):
     """Base title of a multi-part episode, or None."""
     return PART.sub("", re.sub(r"\s*\(or .*?\)", "", t)).strip().lower() if PART.search(t) else None
+def part_num(t):
+    m = PART.search(t); x = (m.group(3) or m.group(4)).lower()
+    return int(x) if x.isdigit() else {"one": 1, "two": 2, "three": 3}.get(x, len(x))  # else roman i/ii/iii
 
 def match(imdb_eps, son_eps):
     """Map Sonarr episode id -> IMDb episode. Number+similar title, then unique exact title,
@@ -102,9 +105,14 @@ def decide(show, imdb_eps, son_eps):
                          cutoff=round(cut, 2) if cut else "", decision=d, has_file=x["hasFile"],
                          file_id=x.get("episodeFileId") or 0, monitored_now=x["monitored"], ep_id=x["id"], sid=x["seriesId"]))
     parts = collections.defaultdict(list)  # keep every part if any part passes
-    for r in rows:
+    prev = {}  # season -> (episode, part number, group) of the last part seen
+    for r in sorted(rows, key=lambda r: (r["season"], r["episode"])):
         b = part_base(r["title"])
-        if b: parts[(r["season"], b)].append(r)
+        if not b: continue
+        n, p = part_num(r["title"]), prev.get(r["season"])
+        # the next part of the previous episode joins its group even when retitled ("Pandemic (1)", "Pandemic 2: The Startling (2)")
+        k = p[2] if p and p[0] == r["episode"] - 1 and p[1] == n - 1 else (r["season"], b)
+        parts[k].append(r); prev[r["season"]] = (r["episode"], n, k)
     for g in parts.values():
         if len(g) > 1 and any(r["decision"] == "keep" for r in g):
             for r in g:
@@ -224,10 +232,12 @@ def apply(path):
 def self_test():
     I = [dict(t="a", s=1, e=1, title="Good News, Bad News", r=(7.3, 1)), dict(t="b", s=1, e=2, title="The Stakeout", r=(7.5, 1)),
          dict(t="c", s=1, e=3, title="Arnold's Hat/Stoop Kid", r=(8.1, 1)), dict(t="d", s=2, e=1, title="The Boyfriend", r=(8.6, 1)),
-         dict(t="e", s=2, e=2, title="Episode #2.2", r=(6.0, 1))]
+         dict(t="e", s=2, e=2, title="Episode #2.2", r=(6.0, 1)),
+         dict(t="f", s=3, e=1, title="Pandemic", r=(9.0, 1)), dict(t="g", s=3, e=2, title="Pandemic 2: The Startling", r=(5.0, 1))]
     S = [dict(id=1, seasonNumber=1, episodeNumber=1, title="The Seinfeld Chronicles"), dict(id=2, seasonNumber=1, episodeNumber=2, title="The Stake Out"),
          dict(id=3, seasonNumber=1, episodeNumber=5, title="Stoop Kid"), dict(id=4, seasonNumber=2, episodeNumber=1, title="The Boyfriend (1)"),
-         dict(id=5, seasonNumber=2, episodeNumber=3, title="The Boyfriend (2)"), dict(id=6, seasonNumber=2, episodeNumber=2, title="Anything")]
+         dict(id=5, seasonNumber=2, episodeNumber=3, title="The Boyfriend (2)"), dict(id=6, seasonNumber=2, episodeNumber=2, title="Anything"),
+         dict(id=7, seasonNumber=3, episodeNumber=1, title="Pandemic (1)"), dict(id=8, seasonNumber=3, episodeNumber=2, title="Pandemic 2: The Startling (2)")]
     m = match(I, S)
     assert 1 not in m and m[2]["t"] == "b" and m[3]["t"] == "c" and m[4]["t"] == "d" and m[6]["t"] == "e", m
     assert part_base("The Boyfriend (2)") == part_base("The Boyfriend (1)") == "the boyfriend" and part_base("Stoop Kid") is None
@@ -235,6 +245,7 @@ def self_test():
     for x in S: x.update(seriesId=9, hasFile=True, monitored=True, episodeFileId=x["id"])
     r = {x["ep_id"]: x for x in decide("X", I, S)}
     assert r[4]["decision"] == "keep" and r[5]["decision"] == "unmatched" and r[1]["decision"] == "unmatched" and r[2]["decision"] == "drop"
+    assert r[7]["decision"] == r[8]["decision"] == "keep", (r[7], r[8])
     print("self-test ok")
 
 if __name__ == "__main__":
