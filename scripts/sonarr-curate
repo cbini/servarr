@@ -89,7 +89,7 @@ def match(imdb_eps, son_eps):
         if len(c) == 1: m[x["id"]] = c[0]
     return m
 
-def decide(show, imdb_eps, son_eps):
+def decide(show, imdb_eps, son_eps, series_on=False):
     """Plan rows for one show (seasons > 0)."""
     pool = [e["r"][0] for e in imdb_eps if e["r"] and e["s"] <= CLASSIC.get(show, 999)]
     cut = statistics.quantiles(pool, n=100, method="inclusive")[PCT - 1] if len(pool) >= 4 else None
@@ -121,7 +121,7 @@ def decide(show, imdb_eps, son_eps):
     on = {r["season"] for r in rows if r["decision"] == "keep" and r["has_file"]}
     keeps = {r["season"] for r in rows if r["decision"] == "keep"}
     for r in rows:
-        r["series_monitor"] = bool(on)
+        r["series_monitor"] = bool(on) or series_on  # never turn off a series the user turned on
         r["season_monitor"] = r["season"] in keeps  # on whenever it has a keeper, owned or not (user, 2026-12-01)
         if r["decision"] == "drop": r["new_monitored"] = False
         elif r["decision"] == "keep": r["new_monitored"] = r["season_monitor"]
@@ -164,7 +164,7 @@ def plan(shows, out):
     rows = []
     for t in sorted(series, key=str.lower):
         eps = [e for e in api("GET", f"episode?seriesId={series[t]['id']}") if e["seasonNumber"] > 0]
-        rows += decide(t, imdb[t], eps)
+        rows += decide(t, imdb[t], eps, series[t]["monitored"])
     byfile = collections.defaultdict(list)
     for r in rows:
         if r["file_id"]: byfile[r["file_id"]].append(r["decision"])
@@ -246,6 +246,8 @@ def self_test():
     assert part_base("Unemployment Part 2 (or Theory of the Leisure Ass)") == "unemployment"
     for x in S: x.update(seriesId=9, hasFile=True, monitored=True, episodeFileId=x["id"])
     r = {x["ep_id"]: x for x in decide("X", I, S)}
+    assert not any(x["series_monitor"] for x in decide("X", I, [dict(x, hasFile=False) for x in S]))
+    assert all(x["series_monitor"] for x in decide("X", I, [dict(x, hasFile=False) for x in S], True))
     assert r[4]["decision"] == "keep" and r[5]["decision"] == "unmatched" and r[1]["decision"] == "unmatched" and r[2]["decision"] == "drop"
     assert r[7]["decision"] == r[8]["decision"] == "keep", (r[7], r[8])
     print("self-test ok")
