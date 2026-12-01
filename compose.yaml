@@ -74,6 +74,9 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${CONFIG_PATH}/sabnzbd:/config
       - ${DATA_PATH}/usenet:/data/usenet
+      # Temporary download folder on the VM's local NVMe, mounted over the NFS one: par2 and
+      # unrar run here, so the USB drive only receives the finished file in /data/usenet/complete.
+      - ${CONFIG_PATH}/sabnzbd-incomplete:/data/usenet/incomplete
     ports:
       - 8080:8080
 

@@ -23,7 +23,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Audiobookshelf** (`:13378`) is the library. Its one library has two folders: `/data/media/audiobooks` (Shelfmark) and `/data/usenet/complete/audiobooks` (manual downloads), so nothing has to be moved by hand.
 - **abook.link** is an invite-only SMF forum, not an indexer: no API and it can't go in Prowlarr. Posts give a search code and an archive password. `scripts/abook "CODE" [PASSWORD] ["Author - Title"]` (run on servarr) finds the code on NZBKing and has SABnzbd fetch it into category `audiobooks` using SABnzbd's add-only `nzb_key`. NZBKing has no API, so the script parses its search page and refuses when a code matches more than one post; NZBIndex doesn't cover these codes.
 - **PDF → audiobook** is done on the Mac with Abogen (Kokoro TTS; servarr's VM is too small): `scripts/pdf2tts` cleans the text, `scripts/proofread` splits it for Claude agents to proofread, then Abogen voices it. The full procedure and Abogen's quirks are in the `pdf-audiobook` skill (`.claude/skills/pdf-audiobook/SKILL.md`).
-- SABnzbd deliberately mounts only `/data/usenet`, so no category may point into `/data/media`.
+- SABnzbd deliberately mounts only `/data/usenet` (plus its local temp folder), so no category may point into `/data/media`.
+- SABnzbd's temporary download folder `/data/usenet/incomplete` is mounted over the NFS path from `${CONFIG_PATH}/sabnzbd-incomplete` on the VM's local disk (Proxmox NVMe), so downloading, par2 and unpacking stay off the USB drive and only the finished file is written to `/data/usenet/complete`. Its minimum free space is 200G because pve's `local-lvm` thin pool is overcommitted: keep that guard, or a big queue could fill the pool and freeze every VM.
 
 ## Infrastructure (not in the repo)
 
