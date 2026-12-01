@@ -24,24 +24,25 @@ import collections, csv, difflib, gzip, json, os, re, statistics, sys, time, url
 
 PCT, FLOOR = 75, 8.0
 # Last classic season: later seasons are judged against the classic-era cutoff.
-CLASSIC = {"The Simpsons": 9, "South Park": 9, "Futurama": 5, "Scrubs": 8, "The Boondocks": 3,
+CLASSIC = {"The Simpsons": 9, "South Park": 9, "Futurama": 5, "Scrubs": 8,
            "Squidbillies": 12, "Trailer Park Boys": 7, "The Ren & Stimpy Show": 2,
            "Monty Python's Flying Circus": 3, "Designing Women": 5, "It's Always Sunny in Philadelphia": 12}
 # Episodic (not serial) shows this rule covers. Reality/talk shows are opt-in and stay out,
 # as does Jackass (ratings too bunched for a percentile to mean anything).
 EPISODIC = {"Absolutely Fabulous", "Aqua Teen Hunger Force", "Beavis and Butt-Head", "Broad City", "Community",
-            "Curb Your Enthusiasm", "Daria", "Designing Women", "Doug", "Father Ted", "Futurama",
+            "Curb Your Enthusiasm", "Daria", "Designing Women", "Doug", "Futurama",
             "Harvey Birdman, Attorney at Law", "Hey Arnold!", "It's Always Sunny in Philadelphia",
             "Joe Pera Talks with You", "King of the Hill", "Mission Hill",
-            "Monty Python's Flying Circus", "Mr. Pickles", "Nathan for You", "Party Down",
+            "Monty Python's Flying Circus", "Nathan for You", "Party Down",
             "Rocko's Modern Life", "Rugrats", "Scrubs", "Sealab 2021", "Seinfeld", "South Park",
-            "Squidbillies", "Strangers with Candy", "Superjail!", "The Adventures of Pete & Pete", "The Boondocks",
-            "The Critic", "The Drew Carey Show", "The Golden Girls", "The Ren & Stimpy Show", "The Simpsons",
+            "Squidbillies", "Strangers with Candy", "Superjail!",
+            "The Drew Carey Show", "The Golden Girls", "The Ren & Stimpy Show", "The Simpsons",
             "The Thick of It", "Tim and Eric Awesome Show, Great Job!", "Trailer Park Boys",
             "Very Important People (2023)", "X-Men: The Animated Series", "Æon Flux"}
-# The user curates Detroiters, Mike Tyson Mysteries, Portlandia and South Side by hand (left out of
-# EPISODIC); these single episodes are hand-kept despite the rule (2026-11-30).
-KEEP = {("Father Ted", 1, 5), ("It's Always Sunny in Philadelphia", 18, 8), ("Joe Pera Talks with You", 2, 8),
+# The user curates Detroiters, Mike Tyson Mysteries, Portlandia and South Side by hand, and keeps
+# Father Ted, Mr. Pickles, The Critic, Pete & Pete and Boondocks S1-3 whole (left out of EPISODIC);
+# these single episodes are hand-kept despite the rule (2026-11-30).
+KEEP = {("It's Always Sunny in Philadelphia", 18, 8), ("Joe Pera Talks with You", 2, 8),
         ("Nathan for You", 1, 6), ("Nathan for You", 4, 2), ("Nathan for You", 4, 6),
         ("South Park", 1, 1), ("South Park", 1, 3), ("South Park", 1, 10), ("South Park", 1, 12)}
 CACHE = os.path.expanduser("~/.cache/sonarr-curate")
@@ -118,9 +119,10 @@ def decide(show, imdb_eps, son_eps):
             for r in g:
                 if r["decision"] == "drop": r["decision"] = "keep"
     on = {r["season"] for r in rows if r["decision"] == "keep" and r["has_file"]}
+    keeps = {r["season"] for r in rows if r["decision"] == "keep"}
     for r in rows:
         r["series_monitor"] = bool(on)
-        r["season_monitor"] = r["season"] in on if on else any(q["decision"] == "keep" and q["season"] == r["season"] for q in rows)
+        r["season_monitor"] = r["season"] in keeps  # on whenever it has a keeper, owned or not (user, 2026-12-01)
         if r["decision"] == "drop": r["new_monitored"] = False
         elif r["decision"] == "keep": r["new_monitored"] = r["season_monitor"]
         else: r["new_monitored"] = r["monitored_now"] if r["season_monitor"] or not on else False
