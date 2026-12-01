@@ -38,4 +38,5 @@ description: Keep only the best episodes of episodic TV shows in Sonarr by IMDb 
 - Matching by number alone is wrong for shows whose IMDb and TVDB orders differ. The matcher requires a similar title, or an IMDb placeholder title ("Episode #1.3").
 - Sonarr's bulk delete (`DELETE episodefile/bulk`) dropped its records for ~880 files but left them on disk (2026-11-29); the next disk scan re-attached them. The script now deletes one file at a time and exits if any file is still on disk.
 - Monitoring a whole unowned show is still expensive, even at 1080p Efficient. Mention the disk space (`df -h /data` on servarr) whenever a plan downloads a lot.
+- Turning a season on through `PUT series/{id}` monitors every episode in it (2026-11-30, The Simpsons: 211 instead of 16). Monitor the series and seasons first, then unmonitor the rest with `PUT episode/monitor`, before any search.
 - `scripts/sonarr-curate --self-test` checks the matcher and the part grouping. Run it after editing either.
