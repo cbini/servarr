@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Diagnose and clear stuck imports in Radarr and Sonarr. Run on servarr.
+
+  arr-stuck [list]                 stuck/warning queue items with the evidence to judge them
+  arr-stuck remove APP QUEUE_ID    delete the download and blocklist it (no new search)
+  arr-stuck import APP QUEUE_ID [--id MOVIE_OR_SERIES_ID] [--quality NAME] [--group NAME] [--dry-run]
+                                   manual import, overriding what Radarr/Sonarr parsed
+
+APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
+"""
+import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ENV = dict(re.findall(r'^(\w+)=["\']?(.*?)["\']?$', open(os.path.join(ROOT, ".env")).read(), re.M))
+APPS = {"radarr": (7878, "movie"), "sonarr": (8989, "series")}
+VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+
+
+def api(app, method, path, body=None, **params):
+    port = APPS[app][0]
+    key = re.search(r"<ApiKey>([^<]+)", open(f"{ENV['CONFIG_PATH']}/{app}/config.xml").read()).group(1)
+    url = f"http://127.0.0.1:{port}/api/v3/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"X-Api-Key": key, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        d = r.read()
+        return json.loads(d) if d else None
+
+
+def host_path(p):  # container /data/... -> the host's NFS mount
+    return os.path.join(ENV["DATA_PATH"], p[len("/data/"):]) if p and p.startswith("/data/") else p
+
+
+def embedded_title(path):
+    r = subprocess.run(["docker", "exec", "radarr", "/app/bin/ffprobe", "-v", "error", "-show_entries",
+                        "format_tags=title", "-of", "default=nw=1:nk=1", path], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def grabs(app, item):
+    """Grab events for this item's movie/series, and how many were this exact release."""
+    kind = APPS[app][1]
+    oid = item.get(f"{kind}Id")
+    if not oid:
+        return None
+    h = api(app, "GET", f"history/{kind}", **{f"{kind}Id": oid, "eventType": 1})
+    return sum(e["sourceTitle"] == item["title"] for e in h), len(h)
+
+
+def queue(app):
+    q = api(app, "GET", "queue", pageSize=1000, **{f"includeUnknown{APPS[app][1].title()}Items": "true"})
+    return [r for r in q["records"] if r.get("trackedDownloadState") != "downloading" or r.get("trackedDownloadStatus") != "ok"]
+
+
+def cmd_list():
+    for app in APPS:
+        stuck = queue(app)
+        print(f"{app}: {len(stuck)} stuck")
+        for it in stuck:
+            kind = APPS[app][1]
+            target = (it.get(kind) or {}).get("title") or "UNMATCHED"
+            print(f"\n[{app} {it['id']}] {it['title']}\n  target: {target}  state: {it.get('trackedDownloadState')}"
+                  f"  indexer: {it.get('indexer')}  release size: {it.get('size', 0) / 1e9:.2f} GB")
+            g = grabs(app, it)
+            if g:
+                print(f"  grabbed this release {g[0]}x (of {g[1]} grabs for this {kind})" + ("  <- LOOP?" if g[0] > 1 else ""))
+            for m in it.get("statusMessages", []):
+                print(f"  msg: {m['title']}" + (": " + "; ".join(m["messages"]) if m["messages"] else ""))
+            if it.get("errorMessage"):
+                print(f"  error: {it['errorMessage']}")
+            for c in api(app, "GET", "manualimport", downloadId=it["downloadId"], filterExistingFiles="false") or []:
+                cfs = ",".join(f["name"] for f in c.get("customFormats", []))
+                print(f"  file: {os.path.basename(c['path'])}\n    parsed {c['quality']['quality']['name']} group={c.get('releaseGroup')}"
+                      f" score={c.get('customFormatScore')} [{cfs}]")
+                for rj in c.get("rejections", []):
+                    print(f"    rejected: {rj['reason']}")
+                hp = host_path(c["path"])
+                if c["path"].lower().endswith(VIDEO) and os.path.exists(hp):
+                    st = os.stat(hp)
+                    print(f"    on disk {st.st_blocks * 512 / 1e9:.2f} of {st.st_size / 1e9:.2f} GB"
+                          + ("  <- INCOMPLETE" if st.st_blocks * 512 < 0.9 * st.st_size else ""))
+                    print(f"    embedded title: {embedded_title(c['path'])}")
+
+
+def find(app, qid):
+    q = api(app, "GET", "queue", pageSize=1000, **{f"includeUnknown{APPS[app][1].title()}Items": "true"})
+    for it in q["records"]:
+        if it["id"] == qid:
+            return it
+    sys.exit(f"{app} queue item {qid} not found")
+
+
+def cmd_remove(app, qid):
+    it = find(app, qid)
+    api(app, "DELETE", f"queue/{qid}", removeFromClient="true", blocklist="true", skipRedownload="true")
+    print(f"removed and blocklisted: {it['title']}")
+
+
+def cmd_import(app, qid, oid=None, quality=None, group=None, dry=False):
+    it = find(app, qid)
+    kind = APPS[app][1]
+    cands = [c for c in api(app, "GET", "manualimport", downloadId=it["downloadId"], filterExistingFiles="false")
+             if c["path"].lower().endswith(VIDEO) and "sample" not in os.path.basename(c["path"]).lower()]
+    if not cands:
+        sys.exit("no video files to import")
+    if app == "radarr" and len(cands) > 1:
+        sys.exit("more than one video file for one movie; import by hand in Radarr's UI:\n  "
+                 + "\n  ".join(c["path"] for c in cands))
+    if not oid:  # matched by ID at grab time: the grab event knows the target
+        oid = (it.get(f"{kind}Id") or next((h.get(f"{kind}Id") for h in api(app, "GET", "history",
+               downloadId=it["downloadId"], eventType=1, pageSize=10)["records"]), None))
+    if not oid:
+        sys.exit(f"can't tell which {kind} this is; pass --id")
+    qobj = None
+    if quality:
+        qdef = next((d["quality"] for d in api(app, "GET", "qualitydefinition") if d["quality"]["name"] == quality), None)
+        if not qdef:
+            sys.exit(f"unknown quality {quality!r}")
+        qobj = {"quality": qdef, "revision": {"version": 1, "real": 0, "isRepack": False}}
+    files = []
+    for c in cands:
+        f = {"path": c["path"], f"{kind}Id": oid, "quality": qobj or c["quality"],
+             "releaseGroup": group or c.get("releaseGroup"), "downloadId": it["downloadId"],
+             "languages": c.get("languages") or [{"id": 1, "name": "English"}], "indexerFlags": c.get("indexerFlags", 0)}
+        if app == "sonarr":
+            f["episodeIds"] = [e["id"] for e in c.get("episodes", [])]
+            f["releaseType"] = c.get("releaseType", "singleEpisode")
+            if not f["episodeIds"]:
+                sys.exit(f"no episodes matched for {c['path']}; import it in Sonarr's UI")
+        files.append(f)
+    target = api(app, "GET", f"{kind}/{oid}")
+    print(f"import into {target['title']} ({target.get('year')}):")
+    for f in files:
+        print(f"  {os.path.basename(f['path'])}  as {f['quality']['quality']['name']}  group={f['releaseGroup']}"
+              + (f"  episodes={f['episodeIds']}" if app == "sonarr" else ""))
+    if dry:
+        return
+    cmd = api(app, "POST", "command", {"name": "ManualImport", "importMode": "move", "files": files})
+    for _ in range(60):
+        cmd = api(app, "GET", f"command/{cmd['id']}")
+        if cmd["status"] in ("completed", "failed"):
+            break
+        time.sleep(3)
+    print(f"{cmd['status']}: {cmd.get('message')}")
+    if app == "radarr":
+        for f in api(app, "GET", "moviefile", movieId=oid):
+            print(f"  now: {f['relativePath']}  score={f.get('customFormatScore')}")
+
+
+def main(a):
+    if not a or a[0] == "list":
+        return cmd_list()
+    if a[0] not in ("remove", "import") or len(a) < 3 or a[1] not in APPS:
+        sys.exit(__doc__)
+    app, qid, rest = a[1], int(a[2]), a[3:]
+    if a[0] == "remove":
+        return cmd_remove(app, qid)
+    opts = {"--id": None, "--quality": None, "--group": None}
+    dry = "--dry-run" in rest
+    rest = [x for x in rest if x != "--dry-run"]
+    for k, v in zip(rest[::2], rest[1::2]):
+        if k not in opts:
+            sys.exit(__doc__)
+        opts[k] = v
+    cmd_import(app, qid, int(opts["--id"]) if opts["--id"] else None, opts["--quality"], opts["--group"], dry)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
