@@ -9,6 +9,7 @@ description: Use when a Radarr or Sonarr download is stuck in the queue (importB
 
 ```bash
 ssh servarr '~/servarr/scripts/arr-stuck'                        # list stuck items with evidence
+ssh servarr '~/servarr/scripts/arr-stuck loops [DAYS]'           # releases imported 2+ times (loops never show in the queue)
 ssh servarr '~/servarr/scripts/arr-stuck remove radarr QUEUE_ID'  # delete download + blocklist, no new search
 ssh servarr '~/servarr/scripts/arr-stuck import radarr QUEUE_ID [--id MOVIE_ID] [--quality Bluray-1080p] [--group MaG] --dry-run'
 ```
@@ -24,6 +25,7 @@ ssh servarr '~/servarr/scripts/arr-stuck import radarr QUEUE_ID [--id MOVIE_ID] 
 | "matched to movie by ID. Manual Import required", target `UNMATCHED`, rejection "Unknown Movie" | Title doesn't parse (e.g. `2.1.2` for 2½) | `import` (target is taken from the grab; check it's right) |
 | Group `None`, `Release Group (Missing)` in formats, "Not a Custom Format upgrade" | `…x265.group` (dot, not dash) hides the group | `import --group NAME` |
 | Target is the wrong movie (e.g. `Bbs.Kids` grabbed for Kids) | Mislabelled upload matched by ID | `remove` |
+| `loops` lists it; the grab's score is above the stored file's; the renamed file shows weaker audio/resolution than the release name (Spinal Tap `EAC3.5.1` → `[AAC 2.0]`, The Critic `720p` → `[WEBDL-480p]`) | The release name overstates the file, so the name scores as an upgrade, and once imported the file scores lower on its real media info. Profilarr's Upgrades search grabs it again | Turn off `autoRedownloadFailed` (`config/downloadclient`), `POST history/failed/{latest grab id}` to blocklist it, then turn it back on. The existing file stays |
 | "Not an upgrade" and the parsed quality/score is right | Genuinely worse than the file you have | `remove` |
 
 Always `--dry-run` an import first and check the target title, year and quality it prints. After a real import it prints the new file and its score: a Remux-loop fix must end with a score higher than the file it replaced, or the next upgrade search will flip it back.

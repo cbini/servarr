@@ -5,6 +5,8 @@
   arr-stuck remove APP QUEUE_ID    delete the download and blocklist it (no new search)
   arr-stuck import APP QUEUE_ID [--id MOVIE_OR_SERIES_ID] [--quality NAME] [--group NAME] [--dry-run]
                                    manual import, overriding what Radarr/Sonarr parsed
+  arr-stuck loops [DAYS]           releases imported 2+ times for the same item in DAYS (default 7):
+                                   upgrade loops that import fine, so they never show in the queue
 
 APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
 """
@@ -147,9 +149,35 @@ def cmd_import(app, qid, oid=None, quality=None, group=None, dry=False):
             print(f"  now: {f['relativePath']}  score={f.get('customFormatScore')}")
 
 
+def cmd_loops(days=7):
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    for app, (_, kind) in APPS.items():
+        extra = {"includeMovie": "true"} if kind == "movie" else {"includeSeries": "true", "includeEpisode": "true"}
+        imported = {e.get("downloadId") for e in api(app, "GET", "history/since", date=since, eventType="downloadFolderImported")}
+        grabbed = {}  # (item id, release) -> grabs that imported; failed retries aren't loops
+        for e in api(app, "GET", "history/since", date=since, eventType="grabbed", **extra):
+            if e.get("downloadId") not in imported:
+                continue
+            item = e.get("movieId") or e.get("episodeId")
+            grabbed.setdefault((item, e["sourceTitle"]), []).append(e)
+        loops = sorted((evs for evs in grabbed.values() if len(evs) > 1), key=len, reverse=True)
+        print(f"{app}: {len(loops)} release(s) imported 2+ times in {days} days")
+        for evs in loops:
+            e = max(evs, key=lambda x: x["date"])
+            if kind == "movie":
+                name = f"{e['movie']['title']} ({e['movie'].get('year')}) movieId={e['movieId']}"
+            else:
+                ep = e.get("episode", {})
+                name = f"{e['series']['title']} S{ep.get('seasonNumber', 0):02}E{ep.get('episodeNumber', 0):02} episodeId={e['episodeId']}"
+            print(f"  {name}\n    x{len(evs)} {e['sourceTitle']}  score={e.get('customFormatScore')}"
+                  f"  last grab {e['date'][:16]} history id {e['id']}")
+
+
 def main(a):
     if not a or a[0] == "list":
         return cmd_list()
+    if a[0] == "loops":
+        return cmd_loops(int(a[1]) if len(a) > 1 else 7)
     if a[0] not in ("remove", "import") or len(a) < 3 or a[1] not in APPS:
         sys.exit(__doc__)
     app, qid, rest = a[1], int(a[2]), a[3:]
