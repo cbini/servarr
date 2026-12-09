@@ -39,6 +39,17 @@ def embedded_title(path):
     return r.stdout.strip() or None
 
 
+def video_stream(path):
+    """What the video really is: an x264/x265 stamp means an encode (disc video never has one)."""
+    with open(host_path(path), "rb") as f:
+        stamp = re.search(rb"x264 - core \d+|x265 \(build \d+\)", f.read(8 << 20))
+    r = subprocess.run(["docker", "exec", "radarr", "/app/bin/ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream_tags=BPS:format=bit_rate", "-of", "default=nw=1:nk=1", path],
+                       capture_output=True, text=True)
+    bps = next((int(x) for x in r.stdout.split() if x.isdigit()), 0)  # video BPS tag, else whole-file rate
+    return (stamp.group().decode() if stamp else "no x264/x265 stamp"), bps / 1e6
+
+
 def grabs(app, item):
     """Grab events for this item's movie/series, and how many were this exact release."""
     kind = APPS[app][1]
@@ -82,6 +93,8 @@ def cmd_list():
                     print(f"    on disk {st.st_blocks * 512 / 1e9:.2f} of {st.st_size / 1e9:.2f} GB"
                           + ("  <- INCOMPLETE" if st.st_blocks * 512 < 0.9 * st.st_size else ""))
                     print(f"    embedded title: {embedded_title(c['path'])}")
+                    stamp, mbps = video_stream(c["path"])
+                    print(f"    video stream: {stamp}, {mbps:.1f} Mbps")
 
 
 def find(app, qid):

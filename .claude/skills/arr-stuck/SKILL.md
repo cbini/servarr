@@ -14,14 +14,14 @@ ssh servarr '~/servarr/scripts/arr-stuck remove radarr QUEUE_ID'  # delete downl
 ssh servarr '~/servarr/scripts/arr-stuck import radarr QUEUE_ID [--id MOVIE_ID] [--quality Bluray-1080p] [--group MaG] --dry-run'
 ```
 
-`list` prints, per item: Radarr/Sonarr's per-file verdict (parsed quality, release group, custom-format score, rejections), the bytes actually on disk, the MKV's embedded title tag, and how often this exact release was grabbed. Read all of it before choosing a fix.
+`list` prints, per item: Radarr/Sonarr's per-file verdict (parsed quality, release group, custom-format score, rejections), the bytes actually on disk, the MKV's embedded title tag, the video stream's encoder stamp and bitrate (the proof of encode vs remux; release names and tags can lie), and how often this exact release was grabbed. Read all of it before choosing a fix.
 
 ## Diagnose, then fix
 
 | Evidence | Cause | Fix |
 |---|---|---|
 | `on disk` far below file size (`INCOMPLETE`), several identical-size files, "Unable to determine if file is a sample", SABnzbd says "No par2 sets" | Broken/partial Usenet post that SABnzbd still marked complete | `remove` |
-| Parsed as Remux (score ≈ −1,000,000) but the release name isn't a remux; embedded title contains `REMUX` | Encode kept its source's title tag, which outranks the file name on import. Causes grab → replace → re-grab loops (grabbed N× > 1) | `import --quality Bluray-1080p` (or the real quality) |
+| Parsed as Remux (score ≈ −1,000,000), embedded title contains `REMUX`, and `video stream` shows an `x264`/`x265` stamp (typically 6–15 Mbps at 1080p) | Encode kept its source's title tag, which outranks the file name on import. Causes grab → replace → re-grab loops (grabbed N× > 1) | `import --quality Bluray-1080p` (or the real quality). No stamp and 20+ Mbps means it really is a remux, whatever the name says: `remove` it instead |
 | "matched to movie by ID. Manual Import required", target `UNMATCHED`, rejection "Unknown Movie" | Title doesn't parse (e.g. `2.1.2` for 2½) | `import` (target is taken from the grab; check it's right) |
 | Group `None`, `Release Group (Missing)` in formats, "Not a Custom Format upgrade" | `…x265.group` (dot, not dash) hides the group | `import --group NAME` |
 | Target is the wrong movie (e.g. `Bbs.Kids` grabbed for Kids) | Mislabelled upload matched by ID | `remove` |
