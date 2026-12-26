@@ -7,20 +7,33 @@
                                    manual import, overriding what Radarr/Sonarr parsed
   arr-stuck loops [DAYS]           releases imported 2+ times for the same item in DAYS (default 7):
                                    upgrade loops that import fine, so they never show in the queue
+  arr-stuck mismatched [DAYS] [--fix]
+                                   imports whose file scores below what the release name promised (default 7
+                                   days). --fix blocklists the release and, if the file it replaced was better
+                                   and is still in the recycle bin, puts that one back
+
+As a Connect > Custom Script (/scripts/arr-stuck, inside the Sonarr/Radarr container) it takes no arguments and
+runs a report-only mismatched check of the finished download, logged to /config/arr-stuck.log.
 
 APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
 """
-import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+import calendar, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-ENV = dict(re.findall(r'^(\w+)=["\']?(.*?)["\']?$', open(os.path.join(ROOT, ".env")).read(), re.M))
+ENV_FILE = os.path.join(ROOT, ".env")
+IN_CONTAINER = not os.path.exists(ENV_FILE)  # the Sonarr/Radarr containers mount only scripts/, not .env
+ENV = {"DATA_PATH": "/data"} if IN_CONTAINER else dict(
+    re.findall(r'^(\w+)=["\']?(.*?)["\']?$', open(ENV_FILE).read(), re.M))
 APPS = {"radarr": (7878, "movie"), "sonarr": (8989, "series")}
 VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+PROTECTED = {"directors-cut", "extended-edition", "theatrical-cut", "unrated", "imax", "keep-file"}
+RECYCLE, STAGING = "/data/media/.recycle", "/data/media/.arr-stuck-restore"
 
 
 def api(app, method, path, body=None, **params):
     port = APPS[app][0]
-    key = re.search(r"<ApiKey>([^<]+)", open(f"{ENV['CONFIG_PATH']}/{app}/config.xml").read()).group(1)
+    config = "/config" if IN_CONTAINER else f"{ENV['CONFIG_PATH']}/{app}"
+    key = re.search(r"<ApiKey>([^<]+)", open(f"{config}/config.xml").read()).group(1)
     url = f"http://127.0.0.1:{port}/api/v3/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"X-Api-Key": key, "Content-Type": "application/json"})
@@ -111,6 +124,16 @@ def cmd_remove(app, qid):
     print(f"removed and blocklisted: {it['title']}")
 
 
+def manual_import(app, files):
+    cmd = api(app, "POST", "command", {"name": "ManualImport", "importMode": "move", "files": files})
+    for _ in range(60):
+        cmd = api(app, "GET", f"command/{cmd['id']}")
+        if cmd["status"] in ("completed", "failed"):
+            break
+        time.sleep(3)
+    print(f"{cmd['status']}: {cmd.get('message')}")
+
+
 def cmd_import(app, qid, oid=None, quality=None, group=None, dry=False):
     it = find(app, qid)
     kind = APPS[app][1]
@@ -150,13 +173,7 @@ def cmd_import(app, qid, oid=None, quality=None, group=None, dry=False):
               + (f"  episodes={f['episodeIds']}" if app == "sonarr" else ""))
     if dry:
         return
-    cmd = api(app, "POST", "command", {"name": "ManualImport", "importMode": "move", "files": files})
-    for _ in range(60):
-        cmd = api(app, "GET", f"command/{cmd['id']}")
-        if cmd["status"] in ("completed", "failed"):
-            break
-        time.sleep(3)
-    print(f"{cmd['status']}: {cmd.get('message')}")
+    manual_import(app, files)
     if app == "radarr":
         for f in api(app, "GET", "moviefile", movieId=oid):
             print(f"  now: {f['relativePath']}  score={f.get('customFormatScore')}")
@@ -186,11 +203,172 @@ def cmd_loops(days=7):
                   f"  last grab {e['date'][:16]} history id {e['id']}")
 
 
+def ts(date):
+    return calendar.timegm(time.strptime(date[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def recycled(deleted):
+    """The recycle-bin copy (container path) of the file in a *FileDeleted event, or None."""
+    path = deleted["sourceTitle"]  # /data/media/<library>/<title>/... is recycled as <bin>/<title>/...
+    folder = os.path.join(RECYCLE, os.path.dirname(path).split("/", 4)[4])
+    stem, ext = os.path.splitext(os.path.basename(path))
+    if not os.path.isdir(host_path(folder)):
+        return None
+    hits = []
+    for name in os.listdir(host_path(folder)):  # name clashes get _2, _3, ...
+        if re.fullmatch(re.escape(stem) + r"(_\d+)?" + re.escape(ext), name):
+            st = os.stat(host_path(f"{folder}/{name}"))
+            if st.st_size == int(deleted["data"].get("size") or -1):
+                hits.append((abs(st.st_mtime - ts(deleted["date"])), f"{folder}/{name}"))
+    return min(hits)[1] if hits else None
+
+
+def title_score(app, path):
+    """Score of a library file name alone: what history reports for a deleted file, so the two compare fairly."""
+    p = api(app, "GET", "parse", title=os.path.basename(path)) or {}
+    return p.get("customFormatScore") if p.get(APPS[app][1]) else None
+
+
+def mismatches(app, days, download=None):
+    kind, item, fkind = APPS[app][1], *(("episodeId", "episodefile") if app == "sonarr" else ("movieId", "moviefile"))
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    hist = {t: api(app, "GET", "history/since", date=since, eventType=t)
+            for t in ("downloadFolderImported", "grabbed", "downloadFailed", fkind.replace("file", "FileDeleted"))}
+    failed = {e.get("downloadId") for e in hist["downloadFailed"]}
+    steps = {p["id"]: max(1, p.get("minUpgradeFormatScore") or 1) for p in api(app, "GET", "qualityprofile")}
+    tags = {t["id"]: t["label"] for t in api(app, "GET", "tag")}
+    files = {}  # file id -> its import events (one per episode)
+    for e in hist["downloadFolderImported"]:
+        if e.get("downloadId") and e["data"].get("fileId") and download in (None, e["downloadId"]):
+            files.setdefault(e["data"]["fileId"], []).append(e)
+    out = []
+    for fid, evs in files.items():
+        try:
+            f = api(app, "GET", f"{fkind}/{fid}")
+        except urllib.error.HTTPError as err:
+            if err.code == 404:  # already replaced or deleted
+                continue
+            raise
+        e = evs[0]
+        owner = api(app, "GET", f"{kind}/{e[kind + 'Id']}")
+        # a drop of at least the profile's upgrade step makes the same release look like an upgrade again
+        if e["customFormatScore"] - f["customFormatScore"] < steps[owner["qualityProfileId"]]:
+            continue
+        ids = {x[item] for x in evs}
+        old = [d for d in hist[fkind.replace("file", "FileDeleted")] if d[item] in ids
+               and d["data"].get("reason") == "Upgrade" and 0 <= ts(e["date"]) - ts(d["date"]) < 300]
+        out.append({"event": e, "file": f, "owner": owner, "ids": sorted(ids), "old": old, "blocklisted": e["downloadId"] in failed,
+                    "grab": next((g["id"] for g in hist["grabbed"] if g.get("downloadId") == e["downloadId"]), None),
+                    "protected": sorted(PROTECTED & {tags.get(t) for t in owner.get("tags", [])})})
+    return out
+
+
+def restorable(app, m):
+    """(deleted event, recycle-bin path) if the replaced file should come back, else (None, why not)."""
+    if m["protected"]:
+        return None, f"tagged {', '.join(m['protected'])}: decide by hand"
+    if not m["old"]:
+        return None, "it replaced nothing (or only an older event knows)"
+    if len({d["sourceTitle"] for d in m["old"]}) > 1 or len({d.get("episodeId") for d in m["old"]}) != len(m["ids"]):
+        return None, "it replaced several files or only some of its episodes: restore by hand"
+    d, new = m["old"][0], title_score(app, m["file"]["relativePath"])
+    if new is None:
+        return None, "can't score the current file name: compare by hand"
+    if d["customFormatScore"] <= new:
+        return None, f"the file it replaced was no better ({d['customFormatScore']} vs {new})"
+    path = recycled(d)
+    return (d, path) if path else (None, f"the better file it replaced ({d['customFormatScore']} vs {new}) is gone from the recycle bin")
+
+
+def blocklist(app, grab_ids):
+    conf = api(app, "GET", "config/downloadclient")
+    try:
+        api(app, "PUT", f"config/downloadclient/{conf['id']}", {**conf, "autoRedownloadFailed": False})
+        for g in grab_ids:
+            api(app, "POST", f"history/failed/{g}")
+        time.sleep(10)  # failures are handled asynchronously; the setting must still be off then
+    finally:
+        api(app, "PUT", f"config/downloadclient/{conf['id']}", conf)
+
+
+def restore(app, m, deleted, path):
+    kind = APPS[app][1]
+    item = "episodeId" if app == "sonarr" else "movieId"
+    past = api(app, "GET", f"history/{kind}", **{f"{kind}Id": deleted[f"{kind}Id"]})
+    src = next((h for h in sorted(past, key=lambda h: h["date"], reverse=True) if h["eventType"] == "downloadFolderImported"
+                and h[item] == deleted[item] and h["data"].get("importedPath") == deleted["sourceTitle"]), None)
+    # the app re-parses the file name, so give it the original release name when history knows it
+    name = src["sourceTitle"] if src and "/" not in src["sourceTitle"] else os.path.splitext(os.path.basename(deleted["sourceTitle"]))[0]
+    ext = os.path.splitext(path)[1]
+    name = name[:-len(ext)] if name.lower().endswith(ext.lower()) else name
+    staged = f"{STAGING}/{name}{ext}"
+    os.makedirs(host_path(STAGING), exist_ok=True)
+    os.link(host_path(path), host_path(staged))  # a hard link: the recycle-bin copy stays as the safety net
+    f = {"path": staged, f"{kind}Id": deleted[f"{kind}Id"], "quality": deleted["quality"], "languages": deleted["languages"],
+         "releaseGroup": deleted["data"].get("releaseGroup"), "indexerFlags": int(deleted["data"].get("indexerFlags") or 0)}
+    if app == "sonarr":
+        f |= {"episodeIds": m["ids"], "releaseType": deleted["data"].get("releaseType") or "singleEpisode"}
+    try:
+        manual_import(app, [f])
+    finally:
+        if os.path.exists(host_path(staged)):
+            os.remove(host_path(staged))
+            print("    NOT RESTORED: the import was refused; the old file is still in the recycle bin")
+        else:
+            cur = api(app, "GET", f"{item[:-2]}/{m['ids'][0]}").get("episodeFile" if app == "sonarr" else "movieFile") or {}
+            print(f"    restored: {cur.get('relativePath')}  score={cur.get('customFormatScore')}")
+
+
+def cmd_mismatched(days=7, fix=False, apps=APPS, download=None):
+    for app in apps:
+        found = mismatches(app, days, download)
+        if not download:
+            print(f"{app}: {len(found)} import(s) in {days} days score below their release name")
+        elif found:
+            print(time.strftime("%F %T"), app)
+        plans = []
+        for m in found:
+            e, (old, why) = m["event"], restorable(app, m)
+            print(f"  {m['file']['relativePath']}\n    {e['sourceTitle']}\n    promised {e['customFormatScore']}, file scores"
+                  f" {m['file']['customFormatScore']}" + ("; release already blocklisted" if m["blocklisted"] else ""))
+            print(f"    restore: {why}" if not old else f"    can restore ({old['customFormatScore']}): {why}")
+            if not (m["blocklisted"] or m["grab"]):
+                print("    no grab event in this window, so it can't be blocklisted: left alone")
+            elif not m["protected"]:
+                plans.append((m, old, why))
+        if fix and plans:
+            grabs_ = {m["event"]["downloadId"]: m["grab"] for m, _, _ in plans if not m["blocklisted"]}
+            if grabs_:
+                blocklist(app, grabs_.values())
+                print(f"  blocklisted {len(grabs_)} release(s)")
+            for m, old, path in plans:
+                if old:
+                    restore(app, m, old, path)
+
+
+def cmd_hook():
+    env = {k.lower(): v for k, v in os.environ.items()}
+    app = "sonarr" if "sonarr_eventtype" in env else "radarr"
+    if env.get(f"{app}_eventtype") == "Test" or not env.get(f"{app}_download_id"):
+        return
+    # detached: the app waits for this script, and may write its own history only after it returns
+    with open("/config/arr-stuck.log", "a") as log:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_check", app, env[f"{app}_download_id"]],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
 def main(a):
+    if not a and {"sonarr_eventtype", "radarr_eventtype"} & {k.lower() for k in os.environ}:
+        return cmd_hook()
     if not a or a[0] == "list":
         return cmd_list()
     if a[0] == "loops":
         return cmd_loops(int(a[1]) if len(a) > 1 else 7)
+    if a[0] == "mismatched" and all(x == "--fix" or x.isdigit() for x in a[1:]):
+        return cmd_mismatched(next((int(x) for x in a[1:] if x.isdigit()), 7), "--fix" in a)
+    if a[0] == "_check":
+        time.sleep(20)
+        return cmd_mismatched(1, apps=[a[1]], download=a[2])
     if a[0] not in ("remove", "import") or len(a) < 3 or a[1] not in APPS:
         sys.exit(__doc__)
     app, qid, rest = a[1], int(a[2]), a[3:]

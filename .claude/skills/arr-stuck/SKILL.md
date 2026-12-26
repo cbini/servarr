@@ -10,6 +10,7 @@ description: Use when a Radarr or Sonarr download is stuck in the queue (importB
 ```bash
 ssh servarr '~/servarr/scripts/arr-stuck'                        # list stuck items with evidence
 ssh servarr '~/servarr/scripts/arr-stuck loops [DAYS]'           # releases imported 2+ times (loops never show in the queue)
+ssh servarr '~/servarr/scripts/arr-stuck mismatched [DAYS] [--fix]'  # files scoring below their release name; --fix blocklists and restores the better old file
 ssh servarr '~/servarr/scripts/arr-stuck remove radarr QUEUE_ID'  # delete download + blocklist, no new search
 ssh servarr '~/servarr/scripts/arr-stuck import radarr QUEUE_ID [--id MOVIE_ID] [--quality Bluray-1080p] [--group MaG] --dry-run'
 ```
@@ -31,6 +32,8 @@ ssh servarr '~/servarr/scripts/arr-stuck import radarr QUEUE_ID [--id MOVIE_ID] 
 | "Not an upgrade" and the parsed quality/score is right | Genuinely worse than the file you have | `remove` |
 
 Always `--dry-run` an import first and check the target title, year and quality it prints. After a real import it prints the new file and its score: a Remux-loop fix must end with a score higher than the file it replaced, or the next upgrade search will flip it back.
+
+`mismatched` catches the overstated-name case after the first import. Both apps also run it (report-only) on every import through Connect → Custom Script `/scripts/arr-stuck`; findings go to `${CONFIG_PATH}/<app>/arr-stuck.log`. `--fix` skips items with an edition or `keep-file` tag, blocklists without a new search, and restores only when the replaced file scored higher and is still in `.recycle`. After editing the script run `python3 scripts/test_arr_stuck.py`.
 
 ## Before changing anything
 

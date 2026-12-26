@@ -27,6 +27,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${CONFIG_PATH}/sonarr:/config
       - ${DATA_PATH}:/data
+      - ./scripts:/scripts:ro
     ports:
       - 8989:8989
 
@@ -43,6 +44,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${CONFIG_PATH}/radarr:/config
       - ${DATA_PATH}:/data
+      - ./scripts:/scripts:ro
     ports:
       - 7878:7878
 
