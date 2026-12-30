@@ -72,12 +72,16 @@ services:
       - PUID=${PUID}
       - PGID=${PGID}
       - UMASK=${UMASK}
+      # ffmpeg for scripts/sab-gate
+      - DOCKER_MODS=linuxserver/mods:universal-package-install
+      - INSTALL_PACKAGES=ffmpeg
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ${CONFIG_PATH}/sabnzbd:/config
       - ${DATA_PATH}/usenet:/data/usenet
       - ./scripts:/scripts:ro
       - ${CONFIG_PATH}/sonarr/config.xml:/sonarr-config.xml:ro
+      - ${CONFIG_PATH}/radarr/config.xml:/radarr-config.xml:ro
     ports:
       - 8080:8080
 

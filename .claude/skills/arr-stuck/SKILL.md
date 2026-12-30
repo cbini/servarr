@@ -59,11 +59,21 @@ Names with only `SxxEyy` can't be judged, so sample the contents (2026-12-29: 53
 - "Permission denied" on a finished download: some posts unpack as mode 600; `chmod 644`.
 - **Afterwards search again** and look for number-only releases that score above the replacement; block those names too, or the next upgrade search brings the wrong episode back.
 
-## Refusing wrong episodes before import (`sab-gate`)
+## Refusing bad downloads before import (`sab-gate`)
 
-SABnzbd runs `/scripts/sab-gate` on the `tv` category (needs its `script_dir`, `script_can_fail` and the category's script set). When the release name carries another episode's title than the one Sonarr grabbed it for, it exits 1: SABnzbd fails the job, Sonarr blocklists it and searches again, and the existing file stays. The script deletes the refused job's folder (Sonarr doesn't). Number-only names, season packs and any error in the check pass; the check after import still logs those (`UNVERIFIED`). Its verdict is the "Script" line in SABnzbd's history.
+SABnzbd runs `/scripts/sab-gate` on the `tv` and `movies` categories (needs its `script_dir`, `script_can_fail` and each category's script set). It refuses a download when:
 
-It also refuses a correct release that Sonarr mapped to the wrong episode (scene numbering, e.g. Beavis "Holy Cornholio") and that you mean to import by hand. For such a grab set the job's script to None in SABnzbd's queue first, or grab it with the right episode chosen in Sonarr (override).
+- (tv) the release name carries another episode's title than the one Sonarr grabbed it for,
+- the video doesn't decode at one of four points spread over its length, or
+- it has neither English audio nor English subtitles, embedded or as an `.srt` (Import Extra Files is on in both apps so those come along).
+
+It then exits 1: SABnzbd fails the job, the app blocklists it and searches again, and the existing file stays. The script deletes the refused job's folder (the apps don't). Its verdict is the "Script" line in SABnzbd's history and the failure message (`Exit(1): …`) in the app's.
+
+**Third refusal in 7 days for the same movie or episode:** the app would search again after every failure (Sonarr even when unmonitored), so the script exits 0 instead, unmonitors the item and tags the movie or series `needs-review`. The download stays in Activity → Queue as a warning, with only `NEEDS REVIEW.txt` in its folder. To resolve: pick a release in interactive search, or monitor it again to retry; then remove the queue item and the tag.
+
+**What passes:** names with only a number and season packs (title check only; `UNVERIFIED` after import), tracks with no language set, and any error in the check. The language check also skips releases picked in interactive search and anything tagged `keep-file`, because burned-in subtitles can't be detected.
+
+The title check also refuses a correct release that Sonarr mapped to the wrong episode (scene numbering, e.g. Beavis "Holy Cornholio") and that you mean to import by hand. For such a grab set the job's script to None in SABnzbd's queue first, or grab it with the right episode chosen in Sonarr (override).
 
 ## Before changing anything
 

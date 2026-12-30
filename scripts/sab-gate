@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
-"""SABnzbd post-processing script for the tv category: fails a download, before Sonarr imports it, when its release
-name carries the title of another episode than the one Sonarr grabbed it for. Sonarr then blocklists it and searches
-again, and the file it would have replaced stays. The refused files are deleted, since Sonarr
-leaves them behind. Names with only a number can't be judged and pass; arr-stuck logs those after import. SABnzbd
-fails the job on any non-zero exit, so every error here must end in exit 0.
+"""SABnzbd post-processing script for the tv and movies categories: refuses a finished download before Sonarr or
+Radarr imports it when
+  - (tv) its release name carries the title of another episode than the one Sonarr grabbed it for,
+  - the video can't be decoded at one of four points spread over its length, or
+  - it has neither English audio nor English subtitles (tracks without a language pass, as do releases picked by hand
+    in interactive search and anything tagged keep-file, since burned-in subtitles can't be detected).
+
+A refusal exits 1: SABnzbd fails the job, the app blocklists the release and searches again, and the file it would
+have replaced stays. The third refusal in a week for the same movie or episode exits 0 instead, because the app
+searches again after every failure (Sonarr even for unmonitored episodes). The item is then unmonitored and tagged
+needs-review, and the download waits in the app's Activity > Queue with only a text file to import. Refused files are
+deleted, since the apps leave them behind. Names with only a number can't be judged and pass; arr-stuck logs those
+after import. SABnzbd fails the job on any non-zero exit, so every error here must end in exit 0.
 """
-import json, os, re, shutil, sys, types, urllib.parse, urllib.request
+import json, os, re, shutil, subprocess, sys, time, types, urllib.parse, urllib.request
 
-SONARR, CONFIG, TV = "http://sonarr:8989", "/sonarr-config.xml", "/data/usenet/complete/tv"
-
-
-def api(path, **params):
-    key = re.search(r"<ApiKey>([^<]+)", open(CONFIG).read())[1]
-    req = urllib.request.Request(f"{SONARR}/api/v3/{path}?{urllib.parse.urlencode(params)}", headers={"X-Api-Key": key})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+COMPLETE = "/data/usenet/complete"
+APPS = {"tv": ("sonarr", 8989, "series", "episode"), "movies": ("radarr", 7878, "movie", "movie")}
+VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
+ENGLISH = re.compile(r"(?<![a-z])(en|eng|english)(?![a-z])", re.I)
+STRIKES, DAYS = 3, 7
 
 
-def refusal(api, download):
-    """Why this download must not be imported, or None."""
-    grabs = api("history", downloadId=download, eventType=1, pageSize=1000)["records"]
-    if not grabs:
-        return None
+def client(app, port):
+    key = re.search(r"<ApiKey>([^<]+)", open(f"/{app}-config.xml").read())[1]
+
+    def api(path, method="GET", body=None, **params):
+        req = urllib.request.Request(f"http://{app}:{port}/api/v3/{path}?{urllib.parse.urlencode(params)}", method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"X-Api-Key": key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    return api
+
+
+def wrong_episode(api, grabs):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-stuck")
     A = types.ModuleType("arr_stuck")
     A.__file__ = path
@@ -33,21 +46,108 @@ def refusal(api, download):
         return f"Wrong episode: the name says {named!r}, Sonarr wanted {', '.join(x['title'] for x in wanted)!r}"
 
 
-def discard(folder, root=TV):
-    """Delete a refused job's folder, but only one directly inside the tv folder (never that folder itself)."""
+def run(*cmd):
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+
+
+def videos(folder):
+    files = [os.path.join(d, f) for d, _, names in os.walk(folder) for f in names]
+    return ([f for f in files if f.lower().endswith(VIDEO) and "sample" not in os.path.basename(f).lower()],
+            [f for f in files if f.lower().endswith(".srt")])  # the only kind the apps import
+
+
+def no_english(streams, video, srts):
+    """True when every audio track is in a known other language and no subtitle could be English."""
+    langs = {kind: [(s.get("tags") or {}).get("language", "und").lower() for s in streams if s["codec_type"] == kind]
+             for kind in ("audio", "subtitle")}
+    if not langs["audio"] or {"en", "eng", "und"} & {*langs["audio"], *langs["subtitle"]}:
+        return False
+    stem = os.path.splitext(os.path.basename(video))[0]
+    return not any(os.path.splitext(os.path.basename(s))[0] == stem or ENGLISH.search(os.path.basename(s)) for s in srts)
+
+
+def bad_video(folder, check_language):
+    found, srts = videos(folder)
+    for f in found:
+        info = json.loads(run("ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", f).stdout)
+        streams, name = info["streams"], os.path.basename(f)
+        if check_language and no_english(streams, f, srts):
+            return f"No English audio or subtitles: {name}"
+        length = float(info["format"].get("duration") or 0)
+        for part in (0.03, 0.35, 0.65, 0.97) if length else ():
+            out = run("ffmpeg", "-v", "error", "-skip_frame", "nokey", "-ss", str(length * part), "-i", f,
+                      "-map", "0:v:0", "-frames:v", "1", "-f", "framecrc", "-")  # one keyframe: 4K takes 6 s otherwise
+            if not any(line and line[0] != "#" for line in out.stdout.splitlines()):
+                return f"Broken video, nothing plays at {part:.0%}: {name}"
+
+
+def strikes(api, grabs, parent, item, now=None):
+    """The most refusals any of these movies/episodes had in the last DAYS (SABnzbd reports ours as 'Exit(1): ...')."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((now or time.time()) - DAYS * 86400))
+    ids = [g[item + "Id"] for g in grabs]
+    seen = [e[item + "Id"] for e in api(f"history/{parent}", eventType=4, **{parent + "Id": grabs[0][parent + "Id"]})
+            if e["date"] >= since and (e["data"].get("message") or "").startswith("Exit(1)")]
+    return max(seen.count(i) for i in ids)
+
+
+def park(api, grabs, parent, item):
+    """Stop looking for this movie/episode and mark it for the user."""
+    tag = next((t["id"] for t in api("tag") if t["label"] == "needs-review"), None) or api("tag", "POST", {"label": "needs-review"})["id"]
+    ids = sorted({g[item + "Id"] for g in grabs})
+    if parent == "movie":
+        api("movie/editor", "PUT", {"movieIds": ids, "monitored": False, "tags": [tag], "applyTags": "add"})
+    else:
+        api("episode/monitor", "PUT", {"episodeIds": ids, "monitored": False})
+        api("series/editor", "PUT", {"seriesIds": [grabs[0]["seriesId"]], "tags": [tag], "applyTags": "add"})
+
+
+def judge(api, download, folder, parent, item):
+    """(why this download must not be imported or None, whether to stop trying)."""
+    grabs = api("history", downloadId=download, eventType=1, pageSize=1000)["records"]
+    if not grabs:
+        return None, False
+    why = wrong_episode(api, grabs) if parent == "series" else None
+    if not why:
+        labels = {t["id"]: t["label"] for t in api("tag")}
+        kept = "keep-file" in {labels.get(t) for t in api(f"{parent}/{grabs[0][parent + 'Id']}").get("tags", [])}
+        by_hand = grabs[0]["data"].get("releaseSource") == "InteractiveSearch"
+        why = bad_video(folder, not (kept or by_hand))
+    if why and strikes(api, grabs, parent, item) >= STRIKES - 1:
+        park(api, grabs, parent, item)
+        return why, True
+    return why, False
+
+
+def discard(folder, root):
+    """Delete a refused job's folder, but only one directly inside its category's folder (never that folder itself)."""
     folder = os.path.abspath(folder)
     if os.path.dirname(folder) == root and os.path.isdir(folder) and not os.path.islink(folder):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def main():
+    if os.environ.get("SAB_PP_STATUS") != "0":  # it failed already
+        return 0
+    category, folder = os.environ["SAB_CAT"], os.environ["SAB_COMPLETE_DIR"]
+    app, port, parent, item = APPS[category]
+    why, stop = judge(client(app, port), os.environ["SAB_NZO_ID"], folder, parent, item)
+    if not why:
+        print("Checks passed")
+        return 0
+    discard(folder, f"{COMPLETE}/{category}")
+    if stop:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "NEEDS REVIEW.txt"), "w") as f:
+            f.write(f"Refused {STRIKES} releases in {DAYS} days, so sab-gate stopped trying. The last one: {why}\n")
+        why = f"Needs review, stopped after {STRIKES} refusals. {why}"
+    print(why)
+    return 0 if stop else 1
+
+
 if __name__ == "__main__":
-    why = None
     try:
-        if os.environ.get("SAB_PP_STATUS") == "0":  # otherwise it failed already
-            why = refusal(api, os.environ["SAB_NZO_ID"])
-        if why and os.environ.get("SAB_COMPLETE_DIR"):
-            discard(os.environ["SAB_COMPLETE_DIR"])
-        print(why or "Episode title check passed")
+        code = main()
     except BaseException as e:
-        print(f"Episode title check skipped, let through: {e!r}")
-    sys.exit(1 if why else 0)
+        print(f"Checks skipped, let through: {e!r}")
+        code = 0
+    sys.exit(code)

@@ -73,11 +73,11 @@ assert not A.fits("The Last One", last, "Show.S06E09.The.Last.One.1080p-X")
 G = load("sab-gate")
 show = [{"id": 4, "title": "Der Dieb"}, {"id": 7, "title": "Bizzaro"}]
 grab = lambda title, *ids: [{"seriesId": 1, "episodeId": i, "sourceTitle": title} for i in ids]
-ask = lambda grabs: G.refusal(lambda path, **q: {"records": grabs} if path == "history" else show, "x")
+ask = lambda grabs: G.wrong_episode(lambda path, **q: show, grabs)
 assert "Der Dieb" in ask(grab("Show.S02E07.Der.Dieb.1080p-X", 7))
 for grabs in (grab("Show.S02E04.Der.Dieb.1080p-X", 4), grab("Show.S02E07.1080p-X", 7), grab("Show.S02.1080p-X", 4, 7),
-              grab("Show.S02E06E07.Der.Dieb.1080p-X", 4, 7), grab("Show.S02E07.Der.Dieb.1080p-X", 99), []):
-    assert ask(grabs) is None, grabs                         # right, number only, pack, double, unknown episode, no grab
+              grab("Show.S02E06E07.Der.Dieb.1080p-X", 4, 7), grab("Show.S02E07.Der.Dieb.1080p-X", 99)):
+    assert ask(grabs) is None, grabs                         # right, number only, pack, double, unknown episode
 with tempfile.TemporaryDirectory() as tmp:
     root = f"{tmp}/tv"
     os.makedirs(f"{root}/job/sub")
@@ -88,7 +88,37 @@ with tempfile.TemporaryDirectory() as tmp:
     assert os.path.isdir(f"{root}/job/sub") and os.path.isdir(f"{tmp}/other") and os.path.islink(f"{root}/link")
     G.discard(f"{root}/job", root)
     assert not os.path.exists(f"{root}/job")
-env = {**os.environ, "SAB_NZO_ID": "x", "SAB_PP_STATUS": "0"}
+track = lambda kind, lang=None: {"codec_type": kind, **({"tags": {"language": lang}} if lang else {})}
+fre, eng = track("audio", "fre"), track("audio", "eng")
+for streams, srts, bad in (([fre], [], True), ([fre, track("subtitle", "por")], [], True), ([fre], ["/j/Subs/por.srt"], True),
+                           ([fre, eng], [], False), ([fre, track("subtitle", "eng")], [], False), ([track("audio")], [], False),
+                           ([fre, track("subtitle")], [], False), ([fre], ["/j/F.srt"], False), ([fre], ["/j/Subs/2_English.srt"], False),
+                           ([], [], False)):
+    assert G.no_english(streams, "/j/F.mkv", srts) is bad, (streams, srts)
+
+
+class Radarr:
+    def __init__(self, refused=0, tags=(), source="Rss", grabs=1):
+        self.refused, self.tags, self.source, self.grabs, self.sent = refused, list(tags), source, grabs, []
+
+    def __call__(self, path, method="GET", body=None, **q):
+        if method != "GET":
+            self.sent.append((path, body))
+            return {"id": 9}
+        fail = lambda message, days: {"movieId": 5, "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), "data": {"message": message}}
+        return {"history": {"records": [{"movieId": 5, "sourceTitle": "F-X", "data": {"releaseSource": self.source}}] * self.grabs},
+                "tag": [{"id": 1, "label": "keep-file"}], "movie/5": {"tags": self.tags},
+                "history/movie": [fail("Exit(1): x", 1)] * self.refused + [fail("Exit(1): old", 9), fail("Repair failed", 1)]}[path]
+
+
+G.bad_video = lambda folder, check_language: "no English" if check_language else None
+judge = lambda api: G.judge(api, "x", "/j", "movie", "movie")
+assert judge(Radarr()) == ("no English", False) and judge(Radarr(refused=1)) == ("no English", False)
+assert judge(Radarr(tags=[1])) == judge(Radarr(source="InteractiveSearch")) == judge(Radarr(grabs=0)) == (None, False)
+third = Radarr(refused=2)
+assert judge(third) == ("no English", True)
+assert third.sent == [("tag", {"label": "needs-review"}), ("movie/editor", {"movieIds": [5], "monitored": False, "tags": [9], "applyTags": "add"})]
+env = {**os.environ, "SAB_NZO_ID": "x", "SAB_PP_STATUS": "0", "SAB_CAT": "movies", "SAB_COMPLETE_DIR": "/nowhere"}
 r = subprocess.run([sys.executable, os.path.join(os.path.dirname(path), "sab-gate")], env=env, capture_output=True, text=True)
 assert r.returncode == 0 and "let through" in r.stdout, r    # no Sonarr here: an error must never fail the download
 print("ok")
