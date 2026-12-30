@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert case(n=0)[0] is None                        # replaced nothing
     assert case(n=2, ids=(1, 2))[0] is None            # replaced two files
     assert case(ids=(1, 2))[0] is None                 # double episode over a single one
-titles = ["Der Dieb", "Bizzaro", "Hail, Squishface", "Legend of Baggy Pants", "Pilot", "Pilot Error", "It's a Trap & More", "Ep"]
+titles = ["Der Dieb", "Bizzaro", "Hail, Squishface", "Legend of Baggy Pants", "Pilot", "Pilot Error", "It's a Trap & More", "Ep", "The Fundraiser", "Lovely Ebony Brown", "The Web"]
 for release, want in {
         "Sealab.2021.S02E04.Der.Dieb.EAC3.1080p.x265-iVy": "Der Dieb",
         "Sealab.2021.s02e04.Legend.of.Baggy.Pants.SD.DVDRip-JPS": "Legend of Baggy Pants",
@@ -38,6 +38,10 @@ for release, want in {
         "Show.S01E01E02.Pilot.Error.1080p-X": "Pilot Error",     # longest title wins
         "Show.S01E01-E02.Its.a.Trap.and.More.1080p-X": "It's a Trap & More",
         "Show.S01E01.Pilots.1080p-X": None,                      # whole words only
+        "Show.S03E06.The.Fund-Raiser.1080p-X": "The Fundraiser",
+        "Show.S03E10.The.Lovely.Ebony.Brown.1080p-X": "Lovely Ebony Brown",
+        "Show.S01E01.WEB.H264-X": None,                          # not the episode "The Web"
+        "Show.S01E01.The.Web.1080p-X": "The Web",
         "Sealab.2021.S02E04.DVDRip.x264.AC3-TVV": None,          # number only: can't tell
         "Bizzaro.Show.S01E01.1080p-X": None}.items():            # title before the number is the show's
     assert A.named_episode(release, titles) == want, release

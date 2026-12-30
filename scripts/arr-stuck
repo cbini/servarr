@@ -268,11 +268,22 @@ def words(s):
     return re.sub(r"[^a-z0-9]+", " ", re.sub(r"['’]", "", s.lower().replace("&", " and "))).strip()
 
 
+def title_key(s):
+    """A title without its leading article, spaces and punctuation, so "The Fund-Raiser" equals "Fundraiser"."""
+    return re.sub(r"^(the|an?) (?=.)", "", words(s)).replace(" ", "")
+
+
 def named_episode(release, titles):
     """The episode title a release name gives right after SxxEyy (the longest that fits), or None."""
     m = re.search(r"\bs\d+(?: ?e\d+)+ (.*)", words(release))
-    hits = [t for t in titles if len(words(t)) > 3 and m and (m[1] + " ").startswith(words(t) + " ")]
-    return max(hits, key=lambda t: len(words(t)), default=None)
+    if not m:
+        return None
+    tail = m[1].split()
+    exact = {" ".join(tail[:n + 1]) for n in range(len(tail))}
+    loose = {title_key(x) for x in exact}
+    # short keys must match in full: "The Web" would otherwise match every "S01E01.WEB-DL"
+    hits = [t for t in titles if len(words(t)) > 3 and (words(t) in exact or len(title_key(t)) > 3 and title_key(t) in loose)]
+    return max(hits, key=lambda t: len(title_key(t)), default=None)
 
 
 def wrong_episodes(days, download=None):
@@ -288,7 +299,7 @@ def wrong_episodes(days, download=None):
             shows[sid] = api("sonarr", "GET", "episode", seriesId=sid)
         now = [x for x in shows[sid] if x.get("episodeFileId") == fid]  # none: already replaced or deleted
         named = named_episode(evs[0]["sourceTitle"], [x["title"] for x in shows[sid] if x.get("title")])
-        if now and named and not any(words(x["title"]).startswith(words(named)) for x in now):
+        if now and named and not any(title_key(x["title"]).startswith(title_key(named)) for x in now):
             out.append((evs[0]["sourceTitle"], named, now))
     return out
 
