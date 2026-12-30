@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Self-check for arr-stuck's restore decisions, with a fake API and recycle bin: python3 scripts/test_arr_stuck.py"""
-import calendar, os, tempfile, time, types
+import calendar, os, subprocess, sys, tempfile, time, types
 
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-stuck")
-A = types.ModuleType("arr_stuck")
-A.__file__ = path
-exec(compile(open(path).read(), path, "exec"), A.__dict__)
+
+
+def load(name):
+    m = types.ModuleType(name)
+    m.__file__ = os.path.join(os.path.dirname(path), name)
+    exec(compile(open(m.__file__).read(), m.__file__, "exec"), m.__dict__)
+    return m
+
+
+A = load("arr-stuck")
 
 with tempfile.TemporaryDirectory() as tmp:
     A.ENV["DATA_PATH"] = tmp
@@ -59,4 +66,19 @@ eps[1]["title"], imports[0]["sourceTitle"] = "Der Dieb (We ****ing Mean It)", "S
 assert A.wrong_episodes(7) == []                             # its own title starts with the other one
 imports[0]["sourceTitle"] = "Show.S02E07.1080p-X"            # number only: listed for one download, not in the report
 assert A.wrong_episodes(7) == [] and [w[1] for w in A.wrong_episodes(7, "a")] == [None]
+last = [{"title": "The Last Last One Forever and Ever"}]
+assert A.fits("The Last One", last, "Show.S06E10.The.Last.One.Forever.and.Ever.1080p-X")
+assert not A.fits("The Last One", last, "Show.S06E09.The.Last.One.1080p-X")
+
+G = load("sab-gate")
+show = [{"id": 4, "title": "Der Dieb"}, {"id": 7, "title": "Bizzaro"}]
+grab = lambda title, *ids: [{"seriesId": 1, "episodeId": i, "sourceTitle": title} for i in ids]
+ask = lambda grabs: G.refusal(lambda path, **q: {"records": grabs} if path == "history" else show, "x")
+assert "Der Dieb" in ask(grab("Show.S02E07.Der.Dieb.1080p-X", 7))
+for grabs in (grab("Show.S02E04.Der.Dieb.1080p-X", 4), grab("Show.S02E07.1080p-X", 7), grab("Show.S02.1080p-X", 4, 7),
+              grab("Show.S02E06E07.Der.Dieb.1080p-X", 4, 7), grab("Show.S02E07.Der.Dieb.1080p-X", 99), []):
+    assert ask(grabs) is None, grabs                         # right, number only, pack, double, unknown episode, no grab
+env = {**os.environ, "SAB_NZO_ID": "x", "SAB_PP_STATUS": "0"}
+r = subprocess.run([sys.executable, os.path.join(os.path.dirname(path), "sab-gate")], env=env, capture_output=True, text=True)
+assert r.returncode == 0 and "let through" in r.stdout, r    # no Sonarr here: an error must never fail the download
 print("ok")

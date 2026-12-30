@@ -76,6 +76,8 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ${CONFIG_PATH}/sabnzbd:/config
       - ${DATA_PATH}/usenet:/data/usenet
+      - ./scripts:/scripts:ro
+      - ${CONFIG_PATH}/sonarr/config.xml:/sonarr-config.xml:ro
     ports:
       - 8080:8080
 

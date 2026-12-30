@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""SABnzbd post-processing script for the tv category: fails a download, before Sonarr imports it, when its release
+name carries the title of another episode than the one Sonarr grabbed it for. Sonarr then blocklists it and searches
+again, and the file it would have replaced stays. Names with only a number can't be judged and pass; arr-stuck logs
+those after import. SABnzbd fails the job on any non-zero exit, so every error here must end in exit 0.
+"""
+import json, os, re, sys, types, urllib.parse, urllib.request
+
+SONARR, CONFIG = "http://sonarr:8989", "/sonarr-config.xml"
+
+
+def api(path, **params):
+    key = re.search(r"<ApiKey>([^<]+)", open(CONFIG).read())[1]
+    req = urllib.request.Request(f"{SONARR}/api/v3/{path}?{urllib.parse.urlencode(params)}", headers={"X-Api-Key": key})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def refusal(api, download):
+    """Why this download must not be imported, or None."""
+    grabs = api("history", downloadId=download, eventType=1, pageSize=1000)["records"]
+    if not grabs:
+        return None
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-stuck")
+    A = types.ModuleType("arr_stuck")
+    A.__file__ = path
+    exec(compile(open(path).read(), path, "exec"), A.__dict__)
+    show = [x for x in api("episode", seriesId=grabs[0]["seriesId"]) if x.get("title")]
+    wanted = [x for x in show if x["id"] in {g["episodeId"] for g in grabs}]
+    named = A.named_episode(grabs[0]["sourceTitle"], [x["title"] for x in show])
+    if named and wanted and not A.fits(named, wanted, grabs[0]["sourceTitle"]):
+        return f"Wrong episode: the name says {named!r}, Sonarr wanted {', '.join(x['title'] for x in wanted)!r}"
+
+
+if __name__ == "__main__":
+    why = None
+    try:
+        if os.environ.get("SAB_PP_STATUS") == "0":  # otherwise it failed already
+            why = refusal(api, os.environ["SAB_NZO_ID"])
+        print(why or "Episode title check passed")
+    except BaseException as e:
+        print(f"Episode title check skipped, let through: {e!r}")
+    sys.exit(1 if why else 0)

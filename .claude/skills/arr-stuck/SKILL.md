@@ -59,6 +59,12 @@ Names with only `SxxEyy` can't be judged, so sample the contents (2026-12-29: 53
 - "Permission denied" on a finished download: some posts unpack as mode 600; `chmod 644`.
 - **Afterwards search again** and look for number-only releases that score above the replacement; block those names too, or the next upgrade search brings the wrong episode back.
 
+## Refusing wrong episodes before import (`sab-gate`)
+
+SABnzbd runs `/scripts/sab-gate` on the `tv` category (needs its `script_dir`, `script_can_fail` and the category's script set). When the release name carries another episode's title than the one Sonarr grabbed it for, it exits 1: SABnzbd fails the job, Sonarr blocklists it and searches again, and the existing file stays. Number-only names, season packs and any error in the check pass; the check after import still logs those (`UNVERIFIED`). Its verdict is the "Script" line in SABnzbd's history.
+
+It also refuses a correct release that Sonarr mapped to the wrong episode (scene numbering, e.g. Beavis "Holy Cornholio") and that you mean to import by hand. For such a grab set the job's script to None in SABnzbd's queue first, or grab it with the right episode chosen in Sonarr (override).
+
 ## Before changing anything
 
 - Look at the target's tags (`curl …/movie/ID | jq .tags` → `/tag`). If it has an edition tag (`directors-cut`, `extended-edition`, `theatrical-cut`, `unrated`, `imax`) or `keep-file`, the existing file was chosen deliberately: ask the user before importing over it.

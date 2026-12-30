@@ -19,7 +19,7 @@ Sonarr imports whose release name has no episode title (UNVERIFIED), since those
 
 APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
 """
-import calendar, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import calendar, difflib, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ENV_FILE = os.path.join(ROOT, ".env")
@@ -287,6 +287,16 @@ def named_episode(release, titles):
     return max(hits, key=lambda t: len(title_key(t)), default=None)
 
 
+def fits(named, eps, release):
+    """Whether one of these episodes has the title a release name gave (or one that starts with it, or is nearly
+    what the name says in full: "The Last One Forever and Ever" is not the episode "The Last One")."""
+    tail = re.sub(r"^.*?\bs\d+(?: ?e\d+)+ ", "", words(release)).split()
+    said = {title_key(" ".join(tail[:n + 1])) for n in range(len(tail))}
+    keys, name = [title_key(x["title"]) for x in eps], title_key(named)
+    return any(k.startswith(name) or len(k) > len(name) and
+               any(difflib.SequenceMatcher(None, k, x).ratio() > 0.85 for x in said if len(x) > len(name)) for k in keys)
+
+
 def wrong_episodes(days, download=None):
     """Sonarr imports still on disk whose release name carries another episode's title (scene-numbering mixups).
     For a single download also those whose name has no known title, with None as the title."""
@@ -301,7 +311,7 @@ def wrong_episodes(days, download=None):
             shows[sid] = api("sonarr", "GET", "episode", seriesId=sid)
         now = [x for x in shows[sid] if x.get("episodeFileId") == fid]  # none: already replaced or deleted
         named = named_episode(evs[0]["sourceTitle"], [x["title"] for x in shows[sid] if x.get("title")])
-        if now and (not any(title_key(x["title"]).startswith(title_key(named)) for x in now) if named else download):
+        if now and (not fits(named, now, evs[0]["sourceTitle"]) if named else download):
             out.append((evs[0]["sourceTitle"], named, now))
     return out
 
