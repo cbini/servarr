@@ -14,7 +14,8 @@
                                    fixes) Sonarr files whose release name carries another episode's title
 
 As a Connect > Custom Script (/scripts/arr-stuck, inside the Sonarr/Radarr container) it takes no arguments and
-runs a report-only mismatched check of the finished download, logged to /config/arr-stuck.log.
+runs a report-only mismatched check of the finished download, logged to /config/arr-stuck.log. There it also lists
+Sonarr imports whose release name has no episode title (UNVERIFIED), since those can't be judged by name.
 
 APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
 """
@@ -287,7 +288,8 @@ def named_episode(release, titles):
 
 
 def wrong_episodes(days, download=None):
-    """Sonarr imports still on disk whose release name carries another episode's title (scene-numbering mixups)."""
+    """Sonarr imports still on disk whose release name carries another episode's title (scene-numbering mixups).
+    For a single download also those whose name has no known title, with None as the title."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
     files, shows, out = {}, {}, []
     for e in api("sonarr", "GET", "history/since", date=since, eventType="downloadFolderImported"):
@@ -299,7 +301,7 @@ def wrong_episodes(days, download=None):
             shows[sid] = api("sonarr", "GET", "episode", seriesId=sid)
         now = [x for x in shows[sid] if x.get("episodeFileId") == fid]  # none: already replaced or deleted
         named = named_episode(evs[0]["sourceTitle"], [x["title"] for x in shows[sid] if x.get("title")])
-        if now and named and not any(title_key(x["title"]).startswith(title_key(named)) for x in now):
+        if now and (not any(title_key(x["title"]).startswith(title_key(named)) for x in now) if named else download):
             out.append((evs[0]["sourceTitle"], named, now))
     return out
 
@@ -389,8 +391,11 @@ def cmd_mismatched(days=7, fix=False, apps=APPS, download=None):
         if wrong and download and not found:
             print(time.strftime("%F %T"), app)
         for release, named, eps in wrong:
-            print("  WRONG EPISODE? " + ", ".join(f"S{x['seasonNumber']:02}E{x['episodeNumber']:02} {x['title']}" for x in eps)
-                  + f"\n    {release}\n    the release name says {named!r}; check the file, then fix by hand")
+            slot = ", ".join(f"S{x['seasonNumber']:02}E{x['episodeNumber']:02} {x['title']}" for x in eps)
+            if named:
+                print(f"  WRONG EPISODE? {slot}\n    {release}\n    the release name says {named!r}; check the file, then fix by hand")
+            else:
+                print(f"  UNVERIFIED {slot} <- {release}")
 
 
 def cmd_hook():

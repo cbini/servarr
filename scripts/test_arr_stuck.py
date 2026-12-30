@@ -57,4 +57,6 @@ imports[0]["sourceTitle"] = "Show.S02E04.Bizzaro.1080p-X"    # shifted number, r
 assert A.wrong_episodes(7) == []
 eps[1]["title"], imports[0]["sourceTitle"] = "Der Dieb (We ****ing Mean It)", "Show.S02E07.Der.Dieb.We.Fucking.Mean.It.1080p-X"
 assert A.wrong_episodes(7) == []                             # its own title starts with the other one
+imports[0]["sourceTitle"] = "Show.S02E07.1080p-X"            # number only: listed for one download, not in the report
+assert A.wrong_episodes(7) == [] and [w[1] for w in A.wrong_episodes(7, "a")] == [None]
 print("ok")
