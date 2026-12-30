@@ -40,6 +40,25 @@ Always `--dry-run` an import first and check the target title, year and quality 
 
 The blocklist stops one post, not a release name: the same release from another post or indexer still gets grabbed. For a release that is wrong wherever it comes from, add its exact name to "must not contain" in Sonarr's release profile **Misnumbered releases** (Settings → Profiles, API `releaseprofile`, no tags). Then search again and check that every post is rejected with "Contains these ignored terms". A failed download also triggers an automatic search, which can pick a misnumbered release for the empty slot, so watch the queue until the grabs finish.
 
+## Finding files that hold the wrong episode
+
+Names with only `SxxEyy` can't be judged, so sample the contents (2026-12-29: 53 wrong files in four shows). Read-only until the user approves fixes.
+
+- **What to sample:** the first and last file per season and release group, plus the files around any episode streaming services have pulled, because WEB releases renumber after the gap (Always Sunny S04E03, S06E09, S08E02, S09E09, S14E03; South Park S05E03, S14E05/E06). First and last alone miss a shift in the middle of a season.
+- **Dialogue:** `docker exec audiobookshelf ffmpeg -ss … -i FILE -map 0:s:0 -f srt -`. Text subtitles only; PGS fails, so try `0:s:1`. The last 60 s of anime often name the next episode.
+- **Pictures** when there are no usable subtitles, or to confirm: 14–28 single frames spread over the runtime, tiled into one sheet, compared with Sonarr's overviews. Dialogue alone wrongly passed Always Sunny S14, and Boondocks S02 BLACKHAT has scrambled subtitles on correct video.
+- **Load:** at most two files at a time. While SABnzbd is downloading, reads from the USB drive are about ten times slower, so wait for the queue to empty.
+- **Same show under another numbering:** Beavis S04 OSiTV is the 2011 revival; Kai S02 TENEIGHTY and aAF are season 1 episodes. A whole season can be wrong.
+
+## Replacing them
+
+- **Check audio and subtitle languages on one test episode before fetching a set.** The Kai RMZ set matched the numbering but had only Portuguese and Japanese audio.
+- **Look in season 0 before calling an episode "not in Sonarr".** Kai's international version (US discs, S05–S07 TABULARiA, 69 episodes) has eight story episodes that TVDB lists as S00E01–E08; `absoluteEpisodeNumber` gives the viewing order.
+- **When Sonarr can't map the release numbers,** send it to SABnzbd with `mode=addurl`, `cat` = Sonarr's category and `name` = Prowlarr's `downloadUrl` with the host changed to `http://prowlarr:9696` (fetching it from a script gets a Cloudflare 403). It stops at `importBlocked`, "Invalid season or episode". Then `ManualImport` with `episodeIds` and `downloadId`; Sonarr moves the replaced file to `.recycle` itself. If the release numbers do map, it imports by itself, over the existing file.
+- **Judge an import by the file size in the episode slot,** not the command status: `ManualImport` can report `failed` (NullReferenceException in its cleanup) after importing everything.
+- "Permission denied" on a finished download: some posts unpack as mode 600; `chmod 644`.
+- **Afterwards search again** and look for number-only releases that score above the replacement; block those names too, or the next upgrade search brings the wrong episode back.
+
 ## Before changing anything
 
 - Look at the target's tags (`curl …/movie/ID | jq .tags` → `/tag`). If it has an edition tag (`directors-cut`, `extended-edition`, `theatrical-cut`, `unrated`, `imax`) or `keep-file`, the existing file was chosen deliberately: ask the user before importing over it.
