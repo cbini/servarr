@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """SABnzbd post-processing script for the tv category: fails a download, before Sonarr imports it, when its release
 name carries the title of another episode than the one Sonarr grabbed it for. Sonarr then blocklists it and searches
-again, and the file it would have replaced stays. Names with only a number can't be judged and pass; arr-stuck logs
-those after import. SABnzbd fails the job on any non-zero exit, so every error here must end in exit 0.
+again, and the file it would have replaced stays. The refused files are deleted, since Sonarr
+leaves them behind. Names with only a number can't be judged and pass; arr-stuck logs those after import. SABnzbd
+fails the job on any non-zero exit, so every error here must end in exit 0.
 """
-import json, os, re, sys, types, urllib.parse, urllib.request
+import json, os, re, shutil, sys, types, urllib.parse, urllib.request
 
-SONARR, CONFIG = "http://sonarr:8989", "/sonarr-config.xml"
+SONARR, CONFIG, TV = "http://sonarr:8989", "/sonarr-config.xml", "/data/usenet/complete/tv"
 
 
 def api(path, **params):
@@ -32,11 +33,20 @@ def refusal(api, download):
         return f"Wrong episode: the name says {named!r}, Sonarr wanted {', '.join(x['title'] for x in wanted)!r}"
 
 
+def discard(folder, root=TV):
+    """Delete a refused job's folder, but only one directly inside the tv folder (never that folder itself)."""
+    folder = os.path.abspath(folder)
+    if os.path.dirname(folder) == root and os.path.isdir(folder) and not os.path.islink(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 if __name__ == "__main__":
     why = None
     try:
         if os.environ.get("SAB_PP_STATUS") == "0":  # otherwise it failed already
             why = refusal(api, os.environ["SAB_NZO_ID"])
+        if why and os.environ.get("SAB_COMPLETE_DIR"):
+            discard(os.environ["SAB_COMPLETE_DIR"])
         print(why or "Episode title check passed")
     except BaseException as e:
         print(f"Episode title check skipped, let through: {e!r}")

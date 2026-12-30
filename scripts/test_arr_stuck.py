@@ -78,6 +78,16 @@ assert "Der Dieb" in ask(grab("Show.S02E07.Der.Dieb.1080p-X", 7))
 for grabs in (grab("Show.S02E04.Der.Dieb.1080p-X", 4), grab("Show.S02E07.1080p-X", 7), grab("Show.S02.1080p-X", 4, 7),
               grab("Show.S02E06E07.Der.Dieb.1080p-X", 4, 7), grab("Show.S02E07.Der.Dieb.1080p-X", 99), []):
     assert ask(grabs) is None, grabs                         # right, number only, pack, double, unknown episode, no grab
+with tempfile.TemporaryDirectory() as tmp:
+    root = f"{tmp}/tv"
+    os.makedirs(f"{root}/job/sub")
+    os.makedirs(f"{tmp}/other")
+    os.symlink(f"{tmp}/other", f"{root}/link")
+    for keep in (root, f"{root}/", f"{root}/job/..", f"{root}/job/sub", f"{tmp}/other", f"{root}/link", f"{root}/gone"):
+        G.discard(keep, root)
+    assert os.path.isdir(f"{root}/job/sub") and os.path.isdir(f"{tmp}/other") and os.path.islink(f"{root}/link")
+    G.discard(f"{root}/job", root)
+    assert not os.path.exists(f"{root}/job")
 env = {**os.environ, "SAB_NZO_ID": "x", "SAB_PP_STATUS": "0"}
 r = subprocess.run([sys.executable, os.path.join(os.path.dirname(path), "sab-gate")], env=env, capture_output=True, text=True)
 assert r.returncode == 0 and "let through" in r.stdout, r    # no Sonarr here: an error must never fail the download
