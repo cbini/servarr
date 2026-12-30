@@ -30,4 +30,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert case(n=0)[0] is None                        # replaced nothing
     assert case(n=2, ids=(1, 2))[0] is None            # replaced two files
     assert case(ids=(1, 2))[0] is None                 # double episode over a single one
+titles = ["Der Dieb", "Bizzaro", "Hail, Squishface", "Legend of Baggy Pants", "Pilot", "Pilot Error", "It's a Trap & More", "Ep"]
+for release, want in {
+        "Sealab.2021.S02E04.Der.Dieb.EAC3.1080p.x265-iVy": "Der Dieb",
+        "Sealab.2021.s02e04.Legend.of.Baggy.Pants.SD.DVDRip-JPS": "Legend of Baggy Pants",
+        "Show.S02E06.Hail.Squishface.1080p-X": "Hail, Squishface",
+        "Show.S01E01E02.Pilot.Error.1080p-X": "Pilot Error",     # longest title wins
+        "Show.S01E01-E02.Its.a.Trap.and.More.1080p-X": "It's a Trap & More",
+        "Show.S01E01.Pilots.1080p-X": None,                      # whole words only
+        "Sealab.2021.S02E04.DVDRip.x264.AC3-TVV": None,          # number only: can't tell
+        "Bizzaro.Show.S01E01.1080p-X": None}.items():            # title before the number is the show's
+    assert A.named_episode(release, titles) == want, release
+
+eps = [{"title": "Der Dieb", "seasonNumber": 2, "episodeNumber": 4, "episodeFileId": 0},
+       {"title": "Bizzaro", "seasonNumber": 2, "episodeNumber": 7, "episodeFileId": 9}]
+imports = [{"seriesId": 1, "sourceTitle": f"Show.S02E04.{t}.1080p-X", "data": {"fileId": f}, "downloadId": d}
+           for t, f, d in (("Der.Dieb", "9", "a"), ("Der.Dieb", "8", "b"))]  # file 8 is gone
+A.api = lambda app, method, p, body=None, **q: imports if p == "history/since" else eps
+assert [(w[1], w[2][0]["title"]) for w in A.wrong_episodes(7)] == [("Der Dieb", "Bizzaro")]
+assert A.wrong_episodes(7, "b") == []
+imports[0]["sourceTitle"] = "Show.S02E04.Bizzaro.1080p-X"    # shifted number, right title
+assert A.wrong_episodes(7) == []
+eps[1]["title"], imports[0]["sourceTitle"] = "Der Dieb (We ****ing Mean It)", "Show.S02E07.Der.Dieb.We.Fucking.Mean.It.1080p-X"
+assert A.wrong_episodes(7) == []                             # its own title starts with the other one
 print("ok")

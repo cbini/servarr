@@ -10,7 +10,8 @@
   arr-stuck mismatched [DAYS] [--fix]
                                    imports whose file scores below what the release name promised (default 7
                                    days). --fix blocklists the release and, if the file it replaced was better
-                                   and is still in the recycle bin, puts that one back
+                                   and is still in the recycle bin, puts that one back. Also reports (never
+                                   fixes) Sonarr files whose release name carries another episode's title
 
 As a Connect > Custom Script (/scripts/arr-stuck, inside the Sonarr/Radarr container) it takes no arguments and
 runs a report-only mismatched check of the finished download, logged to /config/arr-stuck.log.
@@ -263,6 +264,35 @@ def mismatches(app, days, download=None):
     return out
 
 
+def words(s):
+    return re.sub(r"[^a-z0-9]+", " ", re.sub(r"['’]", "", s.lower().replace("&", " and "))).strip()
+
+
+def named_episode(release, titles):
+    """The episode title a release name gives right after SxxEyy (the longest that fits), or None."""
+    m = re.search(r"\bs\d+(?: ?e\d+)+ (.*)", words(release))
+    hits = [t for t in titles if len(words(t)) > 3 and m and (m[1] + " ").startswith(words(t) + " ")]
+    return max(hits, key=lambda t: len(words(t)), default=None)
+
+
+def wrong_episodes(days, download=None):
+    """Sonarr imports still on disk whose release name carries another episode's title (scene-numbering mixups)."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    files, shows, out = {}, {}, []
+    for e in api("sonarr", "GET", "history/since", date=since, eventType="downloadFolderImported"):
+        if e["data"].get("fileId") and download in (None, e.get("downloadId")):
+            files.setdefault(int(e["data"]["fileId"]), []).append(e)
+    for fid, evs in files.items():
+        sid = evs[0]["seriesId"]
+        if sid not in shows:
+            shows[sid] = api("sonarr", "GET", "episode", seriesId=sid)
+        now = [x for x in shows[sid] if x.get("episodeFileId") == fid]  # none: already replaced or deleted
+        named = named_episode(evs[0]["sourceTitle"], [x["title"] for x in shows[sid] if x.get("title")])
+        if now and named and not any(words(x["title"]).startswith(words(named)) for x in now):
+            out.append((evs[0]["sourceTitle"], named, now))
+    return out
+
+
 def restorable(app, m):
     """(deleted event, recycle-bin path) if the replaced file should come back, else (None, why not)."""
     if m["protected"]:
@@ -344,6 +374,12 @@ def cmd_mismatched(days=7, fix=False, apps=APPS, download=None):
             for m, old, path in plans:
                 if old:
                     restore(app, m, old, path)
+        wrong = wrong_episodes(days, download) if app == "sonarr" else []
+        if wrong and download and not found:
+            print(time.strftime("%F %T"), app)
+        for release, named, eps in wrong:
+            print("  WRONG EPISODE? " + ", ".join(f"S{x['seasonNumber']:02}E{x['episodeNumber']:02} {x['title']}" for x in eps)
+                  + f"\n    {release}\n    the release name says {named!r}; check the file, then fix by hand")
 
 
 def cmd_hook():
