@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self-check for arr-stuck's restore decisions, with a fake API and recycle bin: python3 scripts/test_arr_stuck.py"""
-import calendar, os, subprocess, sys, tempfile, time, types
+import calendar, os, shutil, subprocess, sys, tempfile, time, types
 
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-stuck")
 
@@ -111,6 +111,16 @@ class Radarr:
                 "history/movie": [fail("Exit(1): x", 1)] * self.refused + [fail("Exit(1): old", 9), fail("Repair failed", 1)]}[path]
 
 
+if shutil.which("ffmpeg"):
+    with tempfile.TemporaryDirectory() as tmp:
+        clip = f"{tmp}/clip.mkv"  # its last keyframe is before the 97% point
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=600:s=160x120:r=2", "-g", "50", clip], check=True)
+        assert G.bad_video(tmp, True) is None
+        with open(clip, "r+b") as f:
+            f.truncate(os.path.getsize(clip) // 2)
+        assert "Broken video" in G.bad_video(tmp, True)
+else:
+    print("no ffmpeg: video check not tested")
 G.bad_video = lambda folder, check_language: "no English" if check_language else None
 judge = lambda api: G.judge(api, "x", "/j", "movie", "movie")
 assert judge(Radarr()) == ("no English", False) and judge(Radarr(refused=1)) == ("no English", False)

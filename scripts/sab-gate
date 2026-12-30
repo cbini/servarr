@@ -66,6 +66,15 @@ def no_english(streams, video, srts):
     return not any(os.path.splitext(os.path.basename(s))[0] == stem or ENGLISH.search(os.path.basename(s)) for s in srts)
 
 
+def plays(video, at, start):
+    """Whether the keyframe before this point decodes. Past the end of a cut-off file ffmpeg returns the last keyframe it
+    has, so it must also be within a minute of the point. (Decoding on to the exact point takes 6 s in 4K.)"""
+    out = run("ffmpeg", "-v", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss", str(at), "-i", video, "-map", "0:v:0",
+              "-frames:v", "1", "-fps_mode", "passthrough", "-copyts", "-f", "framecrc", "-").stdout
+    base, frame = re.search(r"^#tb 0: (\d+)/(\d+)", out, re.M), re.search(r"^0,\s*-?\d+,\s*(-?\d+),", out, re.M)
+    return bool(base and frame) and int(frame[1]) * int(base[1]) / int(base[2]) > start + at - 60
+
+
 def bad_video(folder, check_language):
     found, srts = videos(folder)
     for f in found:
@@ -73,11 +82,9 @@ def bad_video(folder, check_language):
         streams, name = info["streams"], os.path.basename(f)
         if check_language and no_english(streams, f, srts):
             return f"No English audio or subtitles: {name}"
-        length = float(info["format"].get("duration") or 0)
+        length, start = (float(info["format"].get(k) or 0) for k in ("duration", "start_time"))
         for part in (0.03, 0.35, 0.65, 0.97) if length else ():
-            out = run("ffmpeg", "-v", "error", "-skip_frame", "nokey", "-ss", str(length * part), "-i", f,
-                      "-map", "0:v:0", "-frames:v", "1", "-f", "framecrc", "-")  # one keyframe: 4K takes 6 s otherwise
-            if not any(line and line[0] != "#" for line in out.stdout.splitlines()):
+            if not plays(f, length * part, start):
                 return f"Broken video, nothing plays at {part:.0%}: {name}"
 
 
