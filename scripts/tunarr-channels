@@ -8,7 +8,8 @@ Usage (from the Mac):
 
 Names the channels to build (default: all). Creates a channel if it's missing
 and replaces its lineup, which also picks up new episodes and sends the channel
-back to its start. Every channel is on-demand: it only moves while watched.
+back to its start. Serial channels are on-demand (they only move while watched);
+shuffled ones run around the clock, so you join them mid-episode.
 """
 import json, os, random, re, sys, time, urllib.error, urllib.request, uuid
 import xml.etree.ElementTree as ET
@@ -23,12 +24,12 @@ SOUTH = ["South Park", "It's Always Sunny in Philadelphia", "The Venture Bros.",
 COMFORT = ["The Simpsons", "King of the Hill", "Futurama", "Seinfeld", "The Golden Girls", "Designing Women",
            "Community", "Father Ted"]
 NINETIES = ["The Simpsons", "Seinfeld", "King of the Hill", "The Drew Carey Show", "Daria", "The Critic",
-            "Mission Hill", "Rocko's Modern Life", "The Adventures of Pete & Pete"]
+            "Mission Hill", "The Adventures of Pete & Pete"]
 LATE_SHORTS = ["Aqua Teen Hunger Force", "Squidbillies", "Mike Tyson Mysteries", "Mr. Pickles",
                "Tim and Eric Awesome Show, Great Job!", "Frisky Dingo", "Sealab 2021",
                "Harvey Birdman, Attorney at Law", "Superjail!"]
 COMFORT_SHORTS = ["Joe Pera Talks with You"]
-NINETIES_SHORTS = ["Beavis and Butt-Head", "The Ren & Stimpy Show"]
+NINETIES_SHORTS = ["Beavis and Butt-Head", "The Ren & Stimpy Show", "Rocko's Modern Life"]
 
 # full/shorts: shuffled, one short after every `every` full-length episodes.
 # serial: each inner list plays start to finish; the lists alternate, two episodes at a time.
@@ -36,7 +37,7 @@ CHANNELS = {
     "Everything": {"number": 1, "full": list(dict.fromkeys(COMFORT + NINETIES + SOUTH)),
                    "shorts": LATE_SHORTS + COMFORT_SHORTS + NINETIES_SHORTS, "every": 2},
     "Comfort": {"number": 2, "full": COMFORT, "shorts": COMFORT_SHORTS, "every": 5},
-    "90s": {"number": 3, "full": NINETIES, "shorts": NINETIES_SHORTS, "every": 4},
+    "90s": {"number": 3, "full": NINETIES, "shorts": NINETIES_SHORTS, "every": 2},
     "Late night": {"number": 4, "full": SOUTH, "shorts": LATE_SHORTS, "every": 2},
     "Drama": {"number": 5, "serial": [["Mad Men"], ["The Americans (2013)"], ["Halt and Catch Fire"], ["Mr. Robot"],
                                       ["Snowfall"]]},
@@ -140,7 +141,7 @@ def load_shows():
     return {s: one_per_file(drop_specials(e)) for s, e in shows.items()}
 
 
-def save(name, number, lineup):
+def save(name, number, lineup, on_demand):
     channel = next((c for c in call("GET", "channels") if c["name"] == name), None)
     if not channel:
         config = next(c for c in call("GET", "transcode_configs") if c["isDefault"])
@@ -148,8 +149,10 @@ def save(name, number, lineup):
             "id": str(uuid.uuid4()), "name": name, "number": number, "groupTitle": "tv", "duration": 0,
             "startTime": int(time.time()) // 60 * 60_000, "guideMinimumDuration": 30_000, "stealth": False,
             "disableFillerOverlay": False, "icon": {"path": "", "width": 0, "duration": 0, "position": "bottom-right"},
-            "offline": {"mode": "pic"}, "onDemand": {"enabled": True}, "streamMode": "hls",
+            "offline": {"mode": "pic"}, "onDemand": {"enabled": on_demand}, "streamMode": "hls",
             "transcodeConfigId": config["id"], "subtitlesEnabled": False, "streamSelectionProfileId": None}})
+    elif channel["onDemand"]["enabled"] != on_demand:
+        call("PUT", f"channels/{channel['id']}", {**channel, "onDemand": {"enabled": on_demand}})
     call("POST", f"channels/{channel['id']}/programming", {"type": "manual", "append": False, "lineup": [
         {"type": "content", "persisted": True, "id": e["id"], "duration": e["ms"]} for e in lineup]})
 
@@ -188,7 +191,7 @@ def main(args):
             sys.exit(f"{name}: not in Plex or Tunarr: {', '.join(missing)}")
         lineup = serial(shows, c["serial"]) if "serial" in c else shuffled(shows, c["full"], c["shorts"], c["every"], rng)
         if not dry:
-            save(name, c["number"], lineup)
+            save(name, c["number"], lineup, on_demand="serial" in c)
         print(f"{name}: {len(lineup)} programs, {sum(e['ms'] for e in lineup) / 3.6e6:.0f} h{' (dry run)' if dry else ''}")
         title = {e["id"]: f"{s}: {e['title']}" for s in wanted for e in shows[s]}
         for e in lineup[:9]:
