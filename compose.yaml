@@ -156,13 +156,17 @@ services:
     image: chrisbenincasa/tunarr:latest
     container_name: tunarr
     restart: ${RESTART_POLICY}
+    devices:
+      - /dev/dri:/dev/dri # QuickSync
     environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
       - TZ=${TZ}
     ports:
       - 8000:8000
     volumes:
       - ${CONFIG_PATH}/tunarr-data:/config/tunarr
-    profiles: [donotstart]
+      - ${DATA_PATH}:/data:ro # same path Plex reports, so Tunarr reads files directly
 
   actualbudget:
     image: docker.io/actualbudget/actual-server:latest
