@@ -26,7 +26,7 @@ COMFORT = ["The Simpsons", "King of the Hill", "Futurama", "Seinfeld", "The Gold
 NINETIES = ["The Simpsons", "Seinfeld", "King of the Hill", "The Drew Carey Show", "Daria", "The Critic",
             "Mission Hill", "The Adventures of Pete & Pete"]
 LATE_SHORTS = ["Aqua Teen Hunger Force", "Squidbillies", "Mike Tyson Mysteries", "Mr. Pickles",
-               "Tim and Eric Awesome Show, Great Job!", "Frisky Dingo", "Sealab 2021",
+               "Tim and Eric Awesome Show, Great Job!", "Sealab 2021",
                "Harvey Birdman, Attorney at Law", "Superjail!"]
 COMFORT_SHORTS = ["Joe Pera Talks with You"]
 NINETIES_SHORTS = ["Beavis and Butt-Head", "The Ren & Stimpy Show", "Rocko's Modern Life"]
@@ -42,7 +42,7 @@ CHANNELS = {
     "Drama": {"number": 5, "serial": [["Mad Men"], ["The Americans (2013)"], ["Halt and Catch Fire"], ["Mr. Robot"],
                                       ["Snowfall"]]},
     "Serial cartoons": {"number": 6, "serial": [["Dragon Ball", "Dragon Ball Z Kai"],
-                                                ["X-Men: The Animated Series", "X-Men '97"]]},
+                                                ["X-Men: The Animated Series", "X-Men '97"], ["Frisky Dingo"]]},
     "Docuseries": {"number": 7, "serial": [["The Last Dance"], ["30 for 30"], ["The U.S. and the Holocaust"],
                                            ["Wayne Shorter: Zero Gravity"]]},
 }
