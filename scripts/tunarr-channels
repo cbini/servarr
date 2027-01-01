@@ -26,13 +26,13 @@ ODDBALLS = ["The Adventures of Pete & Pete", "Batman: The Animated Series", "Dar
 LATE_NIGHT = ["South Park", "It's Always Sunny in Philadelphia", "The Venture Bros.", "The Boondocks",
               "Trailer Park Boys", "Strangers with Candy", "Monty Python's Flying Circus", "The Thick of It", "Jackass"]
 COMFORT_SHORTS = ["Joe Pera Talks with You", "Doug", "Hey Arnold!", "Rugrats"]
-PRIME_TIME_SHORTS = ["Rocko's Modern Life", "Joe Pera Talks with You"]
-ODDBALLS_SHORTS = ["Doug", "Rugrats", "Hey Arnold!", "Rocko's Modern Life", "The Ren & Stimpy Show"]
+PRIME_TIME_SHORTS = ["Rocko's Modern Life"]
+ODDBALLS_SHORTS = ["Rocko's Modern Life", "The Ren & Stimpy Show", "Beavis and Butt-Head",
+                   "Harvey Birdman, Attorney at Law", "Joe Pera Talks with You"]
 LATE_NIGHT_SHORTS = ["Aqua Teen Hunger Force", "Squidbillies", "Mike Tyson Mysteries", "Mr. Pickles",
-                     "Tim and Eric Awesome Show, Great Job!", "Sealab 2021", "Harvey Birdman, Attorney at Law",
-                     "Superjail!", "Beavis and Butt-Head"]
+                     "Tim and Eric Awesome Show, Great Job!", "Sealab 2021", "Superjail!", "Beavis and Butt-Head"]
 
-# full/shorts: shuffled, `run` shorts (default 1) after every `every` full-length episodes.
+# full/shorts: shuffled, one short after every `every` full-length episodes.
 # serial: each inner list plays start to finish; the lists alternate, two episodes at a time.
 # mix: shows with no running story, one shuffled episode after each of those turns.
 CHANNELS = {
@@ -42,8 +42,8 @@ CHANNELS = {
                    "shorts": list(dict.fromkeys(COMFORT_SHORTS + PRIME_TIME_SHORTS + ODDBALLS_SHORTS
                                                 + LATE_NIGHT_SHORTS))},
     "Comfort": {"number": 2, "full": COMFORT, "shorts": COMFORT_SHORTS, "every": 2},
-    "Prime Time": {"number": 3, "full": PRIME_TIME, "shorts": PRIME_TIME_SHORTS, "every": 2},
-    "Oddballs": {"number": 4, "full": ODDBALLS, "shorts": ODDBALLS_SHORTS, "every": 1, "run": 2},
+    "Prime Time": {"number": 3, "full": PRIME_TIME, "shorts": PRIME_TIME_SHORTS, "every": 4},
+    "Oddballs": {"number": 4, "full": ODDBALLS, "shorts": ODDBALLS_SHORTS, "every": 1},
     "Late Night": {"number": 5, "full": LATE_NIGHT, "shorts": LATE_NIGHT_SHORTS, "every": 1},
     "Other Worlds": {"number": 6, "serial": [["Loki"], ["Pantheon"], ["Andor"], ["Fallout"],
                                              ["Interview With The Vampire"]],
@@ -88,7 +88,7 @@ def turns(pools, rng):
         last = order[-1]
 
 
-def shuffled(shows, full, shorts, every, rng, count=FULL_EPISODES, run=1):
+def shuffled(shows, full, shorts, every, rng, count=FULL_EPISODES):
     pools = {s: shows[s] for s in full}
     small = {s: [e for e in shows[s] if e["ms"] < SHORT_MS] for s in shorts}
     # Long episodes of the short shows share one full-length turn; fewer than five would repeat constantly.
@@ -99,8 +99,7 @@ def shuffled(shows, full, shorts, every, rng, count=FULL_EPISODES, run=1):
     for i in range(1, count + 1):
         out += next(big)
         if i % every == 0:
-            for _ in range(run):
-                out += next(little)
+            out += next(little)
     return out
 
 
@@ -207,9 +206,9 @@ def self_test():
     assert [e["id"] for e in out] == ["a0", "a1", "m0", "b0", "m0", "a2"]
     parts = [{**ep("p", n, 22), "title": t} for n, t in enumerate(["x (1)", "y (2)", "z (3)", "w", "v (2)", "u (1)"])]
     assert [[e["episode"] for e in u] for u in units(parts)] == [[0, 1, 2], [3], [4], [5]]
-    out = shuffled({"p": parts, "s": shows["s"]}, ["p"], ["s"], 1, random.Random(1), 4, run=2)
+    out = shuffled({"p": parts, "s": shows["s"]}, ["p"], ["s"], 1, random.Random(1), 4)
     at = [e["id"] for e in out].index("p0")
-    assert [e["id"] for e in out[at:at + 3]] == ["p0", "p1", "p2"] and sum(e["show"] == "s" for e in out) == 8
+    assert [e["id"] for e in out[at:at + 3]] == ["p0", "p1", "p2"] and sum(e["show"] == "s" for e in out) == 4
     print("ok")
 
 
@@ -227,7 +226,7 @@ def main(args):
         if missing := [s for s in wanted if s not in shows]:
             sys.exit(f"{name}: not in Plex or Tunarr: {', '.join(missing)}")
         lineup = (serial(shows, c["serial"], c.get("mix", ()), rng) if "serial" in c else
-                  shuffled(shows, c["full"], c["shorts"], c["every"], rng, run=c.get("run", 1)))
+                  shuffled(shows, c["full"], c["shorts"], c["every"], rng))
         if not dry:
             save(name, c["number"], lineup, on_demand="serial" in c)
         print(f"{name}: {len(lineup)} programs, {sum(e['ms'] for e in lineup) / 3.6e6:.0f} h{' (dry run)' if dry else ''}")
