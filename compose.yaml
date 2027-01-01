@@ -2,6 +2,7 @@ services:
   plex:
     image: lscr.io/linuxserver/plex:latest
     container_name: plex
+    cpu_shares: 4096 # live video goes ahead of downloads and imports
     restart: unless-stopped
     network_mode: host
     devices:
@@ -155,6 +156,7 @@ services:
   tunarr:
     image: chrisbenincasa/tunarr:latest
     container_name: tunarr
+    cpu_shares: 4096 # live video goes ahead of downloads and imports
     restart: ${RESTART_POLICY}
     devices:
       - /dev/dri:/dev/dri # QuickSync
