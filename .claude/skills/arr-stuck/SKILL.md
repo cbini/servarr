@@ -48,7 +48,7 @@ Names with only `SxxEyy` can't be judged, so sample the contents (2026-12-29: 53
 - **Dialogue:** `docker exec audiobookshelf ffmpeg -ss … -i FILE -map 0:s:0 -f srt -`. Text subtitles only; PGS fails, so try `0:s:1`. The last 60 s of anime often name the next episode.
 - **Pictures** when there are no usable subtitles, or to confirm: 14–28 single frames spread over the runtime, tiled into one sheet, compared with Sonarr's overviews. Dialogue alone wrongly passed Always Sunny S14, and Boondocks S02 BLACKHAT has scrambled subtitles on correct video.
 - **Load:** at most two files at a time. While SABnzbd is downloading, reads from the USB drive are about ten times slower, so wait for the queue to empty.
-- **Same show under another numbering:** Beavis S04 OSiTV is the 2011 revival; Kai S02 TENEIGHTY and aAF are season 1 episodes. A whole season can be wrong.
+- **Same show under another numbering:** Beavis S04 OSiTV is the 2011 revival; Kai S02 TENEIGHTY and aAF are season 1 episodes. A whole season can be wrong. The Scrubs revival starts again at season 1, so its number-only releases land in the 2001 show (S01E08 BiOMA and S02E01 MiRA, both DSNP, 2026-12-31): prefer releases with the episode title. CtrlHD's Twilight Zone S01E34 is really S01E35, "The Mighty Casey".
 
 ## Replacing them
 
