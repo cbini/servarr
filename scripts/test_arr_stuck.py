@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self-check for arr-stuck's restore decisions, with a fake API and recycle bin: python3 scripts/test_arr_stuck.py"""
-import calendar, os, shutil, subprocess, sys, tempfile, time, types
+import calendar, io, os, shutil, subprocess, sys, tempfile, time, types, urllib.error
 
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-stuck")
 
@@ -13,6 +13,38 @@ def load(name):
 
 
 A = load("arr-stuck")
+
+with tempfile.TemporaryDirectory() as tmp:
+    os.makedirs(f"{tmp}/radarr")
+    with open(f"{tmp}/radarr/config.xml", "w") as f:
+        f.write("<ApiKey>k</ApiKey>")
+    answers, slept = [], []
+
+    def urlopen(req, timeout):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return io.BytesIO(a)
+
+    def ask(waits, *given):
+        """What api() returns or raises for these answers, how many it left unused, and its waits."""
+        answers[:], slept[:], B.RETRY_WAITS[:] = given, [], waits
+        try:
+            got = B.api("radarr", "GET", "x")
+        except Exception as e:
+            got = type(e)
+        return got, len(answers), list(slept)
+
+    B = load("arr-stuck")
+    B.IN_CONTAINER, B.ENV = False, {"CONFIG_PATH": tmp}
+    B.time = types.SimpleNamespace(sleep=slept.append)
+    B.urllib = types.SimpleNamespace(parse=B.urllib.parse, error=urllib.error,
+                                     request=types.SimpleNamespace(Request=B.urllib.request.Request, urlopen=urlopen))
+    busy, down, gone = TimeoutError(), urllib.error.URLError("refused"), urllib.error.HTTPError("u", 404, "gone", {}, None)
+    assert ask([1, 2], busy, down, b"[3]") == ([3], 0, [1, 2])
+    assert ask([1], busy, busy, b"[3]") == (TimeoutError, 1, [1])        # gives up after the last wait
+    assert ask([1], gone, b"[3]") == (urllib.error.HTTPError, 1, [])     # 404 means deleted: never retried
+    assert ask([], busy, b"[3]") == (TimeoutError, 1, [])                # by hand: no retries
 
 with tempfile.TemporaryDirectory() as tmp:
     A.ENV["DATA_PATH"] = tmp

@@ -19,7 +19,7 @@ Sonarr imports whose release name has no episode title (UNVERIFIED), since those
 
 APP is radarr or sonarr. The how-to is in .claude/skills/arr-stuck/SKILL.md.
 """
-import calendar, difflib, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import calendar, difflib, fcntl, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ENV_FILE = os.path.join(ROOT, ".env")
@@ -29,6 +29,7 @@ ENV = {"DATA_PATH": "/data"} if IN_CONTAINER else dict(
 APPS = {"radarr": (7878, "movie"), "sonarr": (8989, "series")}
 VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".ts")
 PROTECTED = {"directors-cut", "extended-edition", "theatrical-cut", "unrated", "imax", "keep-file"}
+RETRY_WAITS = []  # seconds between tries of a request the app is too busy to answer; only the import check sets it
 RECYCLE, STAGING = "/data/media/.recycle", "/data/media/.arr-stuck-restore"
 
 
@@ -39,9 +40,15 @@ def api(app, method, path, body=None, **params):
     url = f"http://127.0.0.1:{port}/api/v3/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"X-Api-Key": key, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        d = r.read()
-        return json.loads(d) if d else None
+    for wait in [*RETRY_WAITS, None]:
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                d = r.read()
+                return json.loads(d) if d else None
+        except (TimeoutError, urllib.error.URLError) as e:
+            if wait is None or isinstance(e, urllib.error.HTTPError):  # an HTTP error is an answer
+                raise
+        time.sleep(wait)
 
 
 def host_path(p):  # container /data/... -> the host's NFS mount
@@ -430,6 +437,8 @@ def main(a):
         return cmd_mismatched(next((int(x) for x in a[1:] if x.isdigit()), 7), "--fix" in a)
     if a[0] == "_check":
         time.sleep(20)
+        fcntl.flock(sys.stdout, fcntl.LOCK_EX)  # the log: one check at a time, a burst of them made Sonarr time out
+        RETRY_WAITS[:] = 60, 300, 900
         return cmd_mismatched(1, apps=[a[1]], download=a[2])
     if a[0] not in ("remove", "import") or len(a) < 3 or a[1] not in APPS:
         sys.exit(__doc__)
